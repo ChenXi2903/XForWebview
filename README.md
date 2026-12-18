@@ -117,7 +117,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 反馈与交流
 
-- GitHub Issues：<https://github.com/ChenXi2903/X_For_Webview/issues>
+- GitHub Issues：<https://github.com/ChenXi2903/XForWebview/issues>
 - B 站维护者：**晨曦_ChenXi**
 - QQ 群：目前尚未建立；后续若开放，会在本 README 和 Release 页面补充群号。
 
