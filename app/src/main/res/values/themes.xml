@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.XFW" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/xfw_bg</item>
+        <item name="android:colorBackground">@color/xfw_bg</item>
+        <item name="colorPrimary">@color/xfw_blue</item>
+        <item name="colorPrimaryDark">@color/xfw_bg</item>
+        <item name="colorAccent">@color/xfw_blue</item>
+        <item name="android:textColorPrimary">@color/xfw_text</item>
+        <item name="android:textColorSecondary">@color/xfw_text_dim</item>
+        <item name="android:statusBarColor">@color/xfw_bg</item>
+        <item name="android:navigationBarColor">@color/xfw_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="XfwDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@color/xfw_surface</item>
+        <item name="colorAccent">@color/xfw_blue</item>
+        <item name="android:textColorPrimary">@color/xfw_text</item>
+        <item name="android:textColorSecondary">@color/xfw_text_dim</item>
+    </style>
+</resources>

@@ -1,0 +1,37 @@
+# Gradle / Android build
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Local configuration
+local.properties
+*.iml
+.idea/
+*.ipr
+*.iws
+
+# Secrets and signing material
+*.jks
+*.keystore
+*.p12
+*.pem
+Token.txt
+secrets/
+
+# Large local artifacts and dumps
+*.apk
+*.aab
+*.apks
+*.mht
+*.mhtml
+*.har
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*~

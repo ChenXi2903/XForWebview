@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="xfw_bg">#FF000000</color>
+    <color name="xfw_surface">#FF16181C</color>
+    <color name="xfw_surface_high">#FF1E2024</color>
+    <color name="xfw_text">#FFE7E9EA</color>
+    <color name="xfw_text_dim">#FF71767B</color>
+    <color name="xfw_text_faint">#FF536471</color>
+    <color name="xfw_border">#FF2F3336</color>
+    <color name="xfw_blue">#FF1D9BF0</color>
+    <color name="xfw_blue_dim">#FF1A8CD8</color>
+    <color name="xfw_like">#FFF91880</color>
+    <color name="xfw_retweet">#FF00BA7C</color>
+    <color name="xfw_white">#FFFFFFFF</color>
+    <color name="xfw_transparent">#00000000</color>
+    <color name="xfw_overlay">#B3000000</color>
+</resources>
