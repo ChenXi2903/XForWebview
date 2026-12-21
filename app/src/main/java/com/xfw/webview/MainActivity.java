@@ -713,11 +713,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         try {
             if (active) {
                 overlayWebView.onResume();
-                overlayWebView.resumeTimers();
             } else {
                 pauseWebPageMedia(overlayWebView);
+                // Do NOT call overlayWebView.pauseTimers()/resumeTimers() here: those are
+                // process-wide across every WebView, so hiding the overlay would freeze the
+                // background engine WebView's JS timers (hook ready + X's own GraphQL traffic).
                 overlayWebView.onPause();
-                overlayWebView.pauseTimers();
             }
         } catch (Throwable ignored) {}
     }
