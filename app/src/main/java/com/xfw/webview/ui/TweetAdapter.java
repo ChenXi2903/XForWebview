@@ -174,6 +174,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         void onMedia(Tweet t, int index);
         void onLink(Tweet t, String url);
         default void onTranslate(Tweet t) {}
+        default void onProfile(Tweet t) {}
     }
 
     private final List<Tweet> items = new ArrayList<>();
@@ -308,6 +309,11 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             h.ivAvatar.setLayoutParams(alp);
         }
         ImageLoader.get(h.itemView.getContext()).load(t.avatar, h.ivAvatar, true);
+        View.OnClickListener profileClick = v -> { if (listener != null) listener.onProfile(t); };
+        h.ivAvatar.setOnClickListener(profileClick);
+        h.tvName.setOnClickListener(profileClick);
+        h.tvHandle.setOnClickListener(profileClick);
+        h.ivVerified.setOnClickListener(profileClick);
 
         String displayName = !t.name.isEmpty() ? t.name : (!t.screenName.isEmpty() ? t.screenName : "X 用户");
         h.tvName.setText(displayName);
@@ -374,6 +380,10 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             }
             setLinkedText(h.tvQuotedText, q.text, q);
             bindMedia(h.itemView.getContext(), h.quotedMediaContainer, q, true, 0, null);
+            View.OnClickListener quotedProfileClick = v -> { if (listener != null) listener.onProfile(q); };
+            h.ivQuotedAvatar.setOnClickListener(quotedProfileClick);
+            h.tvQuotedName.setOnClickListener(quotedProfileClick);
+            h.tvQuotedHandle.setOnClickListener(quotedProfileClick);
             h.quotedBox.setOnClickListener(v -> { if (listener != null) listener.onOpen(q); });
         } else {
             h.quotedBox.setVisibility(View.GONE);

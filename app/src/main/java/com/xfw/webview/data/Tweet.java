@@ -30,6 +30,16 @@ public class Tweet {
     public String entryId = "";
     public String lang = "";
     public boolean isUser = false;
+    // Extended profile fields (filled for user results / native profile screen)
+    public String banner = "";
+    public String bio = "";
+    public String location = "";
+    public String website = "";
+    public int followersCount = 0;
+    public int followingCount = 0;
+    public int tweetCount = 0;
+    public boolean following = false;
+    public boolean canDm = false;
     // Translation state (translation/translationLang are persisted in cache; translating is transient)
     public String translation = "";
     public String translationLang = "";
@@ -133,6 +143,15 @@ public class Tweet {
         t.entryId = o.optString("entryId", "");
         t.lang = o.optString("lang", "");
         t.isUser = o.optBoolean("isUser", false);
+        t.banner = o.optString("banner", "");
+        t.bio = o.optString("bio", "");
+        t.location = o.optString("location", "");
+        t.website = o.optString("website", "");
+        t.followersCount = o.optInt("followersCount", 0);
+        t.followingCount = o.optInt("followingCount", 0);
+        t.tweetCount = o.optInt("tweetCount", 0);
+        t.following = o.optBoolean("following", false);
+        t.canDm = o.optBoolean("canDm", false);
         t.translation = o.optString("translation", "");
         t.translationLang = o.optString("translationLang", "");
         JSONArray arr = o.optJSONArray("media");
@@ -173,6 +192,15 @@ public class Tweet {
             o.put("entryId", entryId);
             o.put("lang", lang);
             if (isUser) o.put("isUser", true);
+            if (banner != null && !banner.isEmpty()) o.put("banner", banner);
+            if (bio != null && !bio.isEmpty()) o.put("bio", bio);
+            if (location != null && !location.isEmpty()) o.put("location", location);
+            if (website != null && !website.isEmpty()) o.put("website", website);
+            if (followersCount != 0) o.put("followersCount", followersCount);
+            if (followingCount != 0) o.put("followingCount", followingCount);
+            if (tweetCount != 0) o.put("tweetCount", tweetCount);
+            if (following) o.put("following", true);
+            if (canDm) o.put("canDm", true);
             if (translation != null && !translation.isEmpty()) {
                 o.put("translation", translation);
                 o.put("translationLang", translationLang);

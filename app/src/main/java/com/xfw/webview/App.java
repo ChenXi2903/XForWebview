@@ -12,5 +12,8 @@ public class App extends Application {
                 WebView.setWebContentsDebuggingEnabled(true);
             }
         } catch (Throwable ignored) {}
+        try {
+            OfflineAutoCacheScheduler.sync(this);
+        } catch (Throwable ignored) {}
     }
 }

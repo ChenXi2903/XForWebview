@@ -19,11 +19,13 @@ import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.os.Message;
 import android.net.http.SslError;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -96,8 +98,15 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     // Root / shell
     private FrameLayout root;
-    private View nativeShell, topBar, bottomNav, webOverlay, loginBar, floatingSettings;
-    private WebView engineWebView, overlayWebView;
+    private View nativeShell, topBar, bottomNav, webOverlay, loginBar, floatingSettings, overlayErrorBox;
+    private TextView tvOverlayError;
+    private WebView engineWebView, overlayWebView, overlayPopupWebView;
+    private View overlayPopupContainer;
+    private String overlayPopupLastUrl = "";
+    private String lastOverlayMainUrl = "";
+    private int overlayBlankRetries = 0;
+    private String lastOverlayBlankUrl = "";
+    private Runnable overlayBlankWatchdog;
     private WebPermissionHelper webPermissionHelper;
     private android.widget.ProgressBar overlayProgress;
     private TextView tvTopTitle, tvCachedTag, tvFeedStatus, searchStatus;
@@ -248,6 +257,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         engineWebView = findViewById(R.id.engineWebView);
         overlayWebView = findViewById(R.id.overlayWebView);
         overlayProgress = findViewById(R.id.overlayProgress);
+        overlayErrorBox = findViewById(R.id.overlayErrorBox);
+        tvOverlayError = findViewById(R.id.tvOverlayError);
+        TextView btnOverlayRetry = findViewById(R.id.btnOverlayRetry);
+        btnOverlayRetry.setOnClickListener(v -> retryOverlayLoad());
         webPermissionHelper = new WebPermissionHelper(this);
         tvTopTitle = findViewById(R.id.tvTopTitle);
         tvCachedTag = findViewById(R.id.tvCachedTag);
@@ -430,14 +443,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     // ---------------- Overlay WebView (login / web mode / reused web tabs) ----------------
 
-    private void setupOverlayWebView() {
-        WebSettings s = overlayWebView.getSettings();
+    private void configureOverlayWebSettings(WebView wv, boolean multipleWindows) {
+        WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setUserAgentString(prefs.userAgent(this));
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setSupportMultipleWindows(false);
+        s.setSupportMultipleWindows(multipleWindows);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
@@ -449,7 +462,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         s.setDisplayZoomControls(false);
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(overlayWebView, true);
+        cm.setAcceptThirdPartyCookies(wv, true);
+    }
+
+    private void setupOverlayWebView() {
+        configureOverlayWebSettings(overlayWebView, true);
 
         try {
             overlayWebView.addJavascriptInterface(new OverlayBridge(), "XFWOverlay");
@@ -481,7 +498,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 overlayProgress.setVisibility(View.VISIBLE);
+                if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+                lastOverlayMainUrl = url == null ? "" : url;
+                if (url != null && !url.equals(lastOverlayBlankUrl)) {
+                    lastOverlayBlankUrl = url;
+                    overlayBlankRetries = 0;
+                }
                 LogBus.add("overlay page start: " + url);
+                scheduleOverlayBlankCheck(view, url, 6500);
             }
 
             @Override
@@ -494,6 +518,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 if (overlayMode == OVERLAY_LOGIN) {
                     maybeLoginSuccess(url);
                 }
+                if (overlayMode != OVERLAY_NONE) scheduleOverlayBlankCheck(view, url, 4500);
             }
 
             @Override
@@ -517,15 +542,23 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    int code = error == null ? 0 : error.getErrorCode();
+                    if (code == -3) return; // ERR_ABORTED: 页面跳转/重载导致的正常取消
                     overlayProgress.setVisibility(View.GONE);
-                    LogBus.add("overlay load error: " + error.getDescription() + " @ " + request.getUrl());
+                    String desc = error == null ? "未知错误" : String.valueOf(error.getDescription());
+                    LogBus.add("overlay load error " + code + ": " + desc + " @ " + request.getUrl());
+                    showOverlayError("网页加载失败：" + desc + "\n请检查网络或代理后重试。");
                 }
             }
 
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 if (request != null && request.isForMainFrame()) {
-                    LogBus.add("overlay http " + errorResponse.getStatusCode() + " @ " + request.getUrl());
+                    int code = errorResponse == null ? 0 : errorResponse.getStatusCode();
+                    LogBus.add("overlay http " + code + " @ " + request.getUrl());
+                    if (code >= 500 || (overlayMode == OVERLAY_LOGIN && code >= 400)) {
+                        showOverlayError("网页服务返回 HTTP " + code + "，登录页暂时无法打开。\n请检查网络/代理后重试。");
+                    }
                 }
             }
 
@@ -533,6 +566,22 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 LogBus.add("overlay ssl error: " + (error != null ? error.getUrl() : "?"));
                 handler.cancel();
+                showOverlayError("网页证书校验失败，请检查网络环境后重试。");
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                LogBus.add("overlay renderer gone didCrash=" + (detail != null && detail.didCrash()));
+                if (view == overlayPopupWebView) {
+                    closeOverlayPopup();
+                    showOverlayError("登录/授权弹窗渲染异常，请点重新加载。");
+                    return true;
+                }
+                if (view == overlayWebView) {
+                    main.post(MainActivity.this::recoverOverlayFromRendererCrash);
+                    return true;
+                }
+                return true;
             }
         });
 
@@ -552,8 +601,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             }
 
             @Override
-            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                LogBus.add("overlay requested new window (popup); multiple windows disabled");
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (openOverlayPopup(resultMsg)) return true;
+                LogBus.add("overlay popup open failed");
                 return false;
             }
 
@@ -564,6 +614,288 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 else if (request != null) request.deny();
             }
         });
+    }
+
+    private boolean openOverlayPopup(Message resultMsg) {
+        if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return false;
+        closeOverlayPopup();
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(Color.BLACK);
+        root.addView(shell, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xFF16181C);
+        bar.setPadding(dp(12), 0, dp(8), 0);
+        TextView title = new TextView(this);
+        title.setText("X 登录 / 授权");
+        title.setTextColor(0xFFE7E9EA);
+        title.setTextSize(15f);
+        title.getPaint().setFakeBoldText(true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        TextView close = new TextView(this);
+        close.setText("关闭");
+        close.setTextColor(0xFF1D9BF0);
+        close.setTextSize(14f);
+        close.getPaint().setFakeBoldText(true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(12), 0, dp(12), 0);
+        close.setOnClickListener(v -> closeOverlayPopup());
+        bar.addView(close, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        shell.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        final WebView popup = new WebView(this);
+        shell.addView(popup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        configureOverlayWebSettings(popup, true);
+
+        overlayPopupContainer = shell;
+        overlayPopupWebView = popup;
+        overlayPopupLastUrl = "";
+
+        popup.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                String scheme = u.getScheme() == null ? "" : u.getScheme();
+                if ("http".equals(scheme) || "https".equals(scheme)) return false;
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, u);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Throwable ignored) {}
+                return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                overlayPopupLastUrl = url == null ? "" : url;
+                LogBus.add("popup page start: " + url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                overlayPopupLastUrl = url == null ? "" : url;
+                LogBus.add("popup page finished: " + url);
+                if (overlayMode == OVERLAY_LOGIN && EngineController.hasAuthCookie()
+                        && !isLoginFlowUrl(url) && isTrustedXUrl(url)) {
+                    maybeLoginSuccess(url);
+                }
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                overlayPopupLastUrl = url == null ? "" : url;
+                if (overlayMode == OVERLAY_LOGIN && EngineController.hasAuthCookie()
+                        && !isLoginFlowUrl(url) && isTrustedXUrl(url)) {
+                    maybeLoginSuccess(url);
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view == overlayPopupWebView) {
+                    LogBus.add("popup renderer gone");
+                    closeOverlayPopup();
+                    showOverlayError("登录/授权弹窗渲染异常，请点重新加载。");
+                    return true;
+                }
+                return true;
+            }
+        });
+
+        popup.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView window) {
+                if (window == overlayPopupWebView) {
+                    String last = overlayPopupLastUrl;
+                    closeOverlayPopup();
+                    if (overlayMode == OVERLAY_LOGIN) {
+                        if (EngineController.hasAuthCookie() && isTrustedXUrl(last) && !isLoginFlowUrl(last)) {
+                            maybeLoginSuccess(last);
+                        } else if (EngineController.hasAuthCookie()) {
+                            main.postDelayed(() -> {
+                                if (overlayMode == OVERLAY_LOGIN && overlayWebView != null) {
+                                    maybeLoginSuccess(overlayWebView.getUrl());
+                                }
+                            }, 500);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (cm != null && (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                        || cm.messageLevel() == ConsoleMessage.MessageLevel.WARNING)) {
+                    String m = String.valueOf(cm.message()).replace('\n', ' ');
+                    if (m.length() > 240) m = m.substring(0, 240) + "…";
+                    LogBus.add("popup console[" + cm.messageLevel() + "]: " + m);
+                }
+                return true;
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (webPermissionHelper != null) webPermissionHelper.handle(request);
+                else if (request != null) request.deny();
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message msg) {
+                // Nested popups are rare in the X login flow; keep them unavailable to avoid stacking WebViews.
+                LogBus.add("popup nested window blocked");
+                return false;
+            }
+        });
+
+        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(popup);
+        resultMsg.sendToTarget();
+        LogBus.add("overlay popup opened by page");
+        return true;
+    }
+
+    private void closeOverlayPopup() {
+        View container = overlayPopupContainer;
+        WebView popup = overlayPopupWebView;
+        overlayPopupContainer = null;
+        overlayPopupWebView = null;
+        overlayPopupLastUrl = "";
+        if (container != null) {
+            try {
+                ViewGroup parent = (ViewGroup) container.getParent();
+                if (parent != null) parent.removeView(container);
+            } catch (Throwable ignored) {}
+        }
+        if (popup != null) {
+            try {
+                popup.stopLoading();
+                popup.loadUrl("about:blank");
+                popup.destroy();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private static boolean isLoginFlowUrl(String url) {
+        if (url == null) return false;
+        return url.contains("/i/flow/") || url.contains("/login") || url.contains("/account/access");
+    }
+
+    private void showOverlayError(String msg) {
+        if (tvOverlayError != null) tvOverlayError.setText(msg);
+        if (overlayErrorBox != null) {
+            overlayErrorBox.setVisibility(View.VISIBLE);
+            overlayErrorBox.bringToFront();
+        }
+        if (overlayProgress != null) overlayProgress.setVisibility(View.GONE);
+    }
+
+    private void retryOverlayLoad() {
+        if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+        if (overlayProgress != null) overlayProgress.setVisibility(View.VISIBLE);
+        overlayBlankRetries = 0;
+        lastOverlayBlankUrl = "";
+        String target = lastOverlayMainUrl;
+        if (target == null || target.isEmpty() || !target.startsWith("http")) {
+            if (overlayMode == OVERLAY_LOGIN) target = "https://x.com/i/flow/login";
+            else if (currentTab == TAB_NOTIF) target = "https://x.com/notifications";
+            else if (currentTab == TAB_MSG) target = "https://x.com/i/chat";
+            else target = "https://x.com/home";
+        }
+        lastOverlayMainUrl = target;
+        LogBus.add("overlay retry load: " + target);
+        if (overlayWebView != null) overlayWebView.loadUrl(target);
+    }
+
+    private void scheduleOverlayBlankCheck(final WebView view, final String url, long delayMs) {
+        if (view == null || url == null || !url.startsWith("http")) return;
+        if (overlayBlankWatchdog != null) main.removeCallbacks(overlayBlankWatchdog);
+        overlayBlankWatchdog = () -> {
+            if (overlayMode == OVERLAY_NONE || view != overlayWebView) return;
+            if (overlayPopupContainer != null) return; // 用户正在弹窗里完成 Google/授权登录，不判主页面空白
+            if (overlayErrorBox != null && overlayErrorBox.getVisibility() == View.VISIBLE) return;
+            String js = "(function(){try{var b=document.body;if(!b)return 'no';"
+                    + "var t=((b.innerText||b.textContent||'')+'').replace(/\\s+/g,'');"
+                    + "var v=b.querySelectorAll('input,button,textarea,img,svg,iframe').length;"
+                    + "return 'l='+t.length+';v='+v+';h='+((b.innerHTML||'').length);}catch(e){return 'err';}})()";
+            view.evaluateJavascript(js, value -> {
+                if (overlayMode == OVERLAY_NONE || view != overlayWebView) return;
+                String s = value == null ? "" : value;
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("l=(\\d+);v=(\\d+)").matcher(s);
+                if (!m.find()) return;
+                int textLen, controls;
+                try {
+                    textLen = Integer.parseInt(m.group(1));
+                    controls = Integer.parseInt(m.group(2));
+                } catch (Throwable t) {
+                    return;
+                }
+                if (textLen > 2 || controls > 0) return;
+                LogBus.add("overlay blank page detected @ " + url + " textLen=" + textLen
+                        + " controls=" + controls + " retries=" + overlayBlankRetries);
+                if (overlayMode == OVERLAY_LOGIN && overlayBlankRetries < 2) {
+                    overlayBlankRetries++;
+                    if (overlayProgress != null) overlayProgress.setVisibility(View.VISIBLE);
+                    view.reload();
+                } else {
+                    showOverlayError(overlayMode == OVERLAY_LOGIN
+                            ? "登录页长时间为空白。可能是网络、代理或 WebView 渲染异常，请点下方按钮重新加载。"
+                            : "页面长时间没有可显示内容，请点下方按钮重新加载。");
+                }
+            });
+        };
+        main.postDelayed(overlayBlankWatchdog, delayMs);
+    }
+
+    private void recoverOverlayFromRendererCrash() {
+        if (overlayWebView == null) return;
+        String target = lastOverlayMainUrl;
+        if (target == null || target.isEmpty() || !target.startsWith("http")) {
+            target = overlayMode == OVERLAY_LOGIN ? "https://x.com/i/flow/login" : "https://x.com/home";
+        }
+        ViewGroup parent = null;
+        try {
+            if (overlayWebView.getParent() instanceof ViewGroup) parent = (ViewGroup) overlayWebView.getParent();
+        } catch (Throwable ignored) {}
+        WebView old = overlayWebView;
+        if (parent != null) {
+            try { parent.removeView(old); } catch (Throwable ignored) {}
+        }
+        try {
+            old.stopLoading();
+            old.destroy();
+        } catch (Throwable ignored) {}
+        WebView nw = new WebView(this);
+        nw.setId(R.id.overlayWebView);
+        overlayWebView = nw;
+        if (parent != null) {
+            parent.addView(nw, 0, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        setupOverlayWebView();
+        if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+        if (overlayProgress != null) overlayProgress.setVisibility(View.VISIBLE);
+        overlayBlankRetries = 0;
+        lastOverlayBlankUrl = "";
+        lastOverlayMainUrl = target;
+        LogBus.add("overlay renderer recovered -> " + target);
+        nw.loadUrl(target);
     }
 
     // ---------------- Flow ----------------
@@ -740,6 +1072,8 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private void showLogin() {
         if (feedAdapter != null) feedAdapter.pauseAutoplay();
         if (searchAdapter != null) searchAdapter.pauseAutoplay();
+        closeOverlayPopup();
+        if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
         overlayMode = OVERLAY_LOGIN;
         loggedIn = false;
         nativeShell.setVisibility(View.GONE);
@@ -753,7 +1087,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         overlayWebView.setVisibility(View.VISIBLE);
         setOverlayPlaybackActive(true);
         lastWebTabUrl = "";
+        overlayBlankRetries = 0;
+        lastOverlayBlankUrl = "";
         String loginUrl = "https://x.com/i/flow/login";
+        lastOverlayMainUrl = loginUrl;
         overlayWebView.loadUrl(loginUrl);
         LogBus.add("show login overlay");
     }
@@ -764,6 +1101,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         try {
             CookieManager.getInstance().flush();
         } catch (Throwable ignored) {}
+        closeOverlayPopup();
+        if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+        if (overlayBlankWatchdog != null) main.removeCallbacks(overlayBlankWatchdog);
         LogBus.add("login success at " + url);
         loginBar.setVisibility(View.GONE);
         floatingSettings.setVisibility(View.GONE);
@@ -1126,6 +1466,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void selectTab(int tab, boolean force) {
+        if (tab == TAB_PROFILE && overlayMode != OVERLAY_WEB_MODE) {
+            openMyProfile();
+            return;
+        }
         if (tab >= TAB_NOTIF && overlayMode != OVERLAY_WEB_MODE) {
             // Web-reuse tabs need auth; if not logged in let the overlay web handle login itself.
             showWebTab(tab);
@@ -1176,6 +1520,64 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         } else {
             feedAdapter.pauseAutoplay();
             searchAdapter.pauseAutoplay();
+        }
+    }
+
+    private void openMyProfile() {
+        if (feedAdapter != null) feedAdapter.pauseAutoplay();
+        if (searchAdapter != null) searchAdapter.pauseAutoplay();
+        if (!EngineController.hasAuthCookie()) {
+            showLogin();
+            return;
+        }
+        String saved = prefs.selfScreenName();
+        if (saved != null && !saved.isEmpty()) {
+            openProfileByScreenName(saved);
+            return;
+        }
+        if (engine != null && engine.isHookReady()) {
+            engine.getProfileUrl(u -> {
+                String sn = screenNameFromProfileUrl(u);
+                if (!sn.isEmpty()) {
+                    prefs.setSelfScreenName(sn);
+                    openProfileByScreenName(sn);
+                } else {
+                    showWebTab(TAB_PROFILE);
+                }
+            });
+            return;
+        }
+        showWebTab(TAB_PROFILE);
+    }
+
+    private void openProfileByScreenName(String raw) {
+        String sn = raw == null ? "" : raw.trim();
+        if (sn.startsWith("@")) sn = sn.substring(1);
+        if (sn.isEmpty()) {
+            Toast.makeText(this, "无法获取用户名", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent i = new Intent(this, ProfileActivity.class);
+        i.putExtra(ProfileActivity.EXTRA_SCREEN_NAME, sn);
+        startActivity(i);
+    }
+
+    private static String screenNameFromProfileUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        try {
+            Uri u = Uri.parse(url);
+            String host = u.getHost() == null ? "" : u.getHost();
+            if (!host.endsWith("x.com") && !host.endsWith("twitter.com")) return "";
+            List<String> seg = u.getPathSegments();
+            if (seg == null || seg.isEmpty()) return "";
+            String first = seg.get(0);
+            if (first.startsWith("@")) first = first.substring(1);
+            if (first.isEmpty() || "home".equalsIgnoreCase(first) || "i".equalsIgnoreCase(first)
+                    || "settings".equalsIgnoreCase(first) || "explore".equalsIgnoreCase(first)
+                    || "search".equalsIgnoreCase(first) || "notifications".equalsIgnoreCase(first)) return "";
+            return first;
+        } catch (Throwable t) {
+            return "";
         }
     }
 
@@ -1451,6 +1853,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             EngineBus.dispatchDetail(payload);
         } else if ("SearchTimeline".equals(op)) {
             handleSearchPayload(payload);
+        } else if ("Viewer".equals(op)) {
+            JSONObject pj = payload.optJSONObject("profile");
+            if (pj != null) {
+                String sn = pj.optString("screenName", "");
+                if (!sn.isEmpty()) prefs.setSelfScreenName(sn);
+            }
         }
     }
 
@@ -1690,14 +2098,17 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     public void onOpen(Tweet t) {
         if (t != null && t.isUser) {
             String sn = t.screenName == null ? "" : t.screenName.trim();
-            if (!sn.isEmpty()) {
-                Intent i = new Intent(this, WebBrowserActivity.class);
-                i.putExtra("url", "https://x.com/" + sn);
-                startActivity(i);
-            }
+            if (!sn.isEmpty()) openProfileByScreenName(sn);
             return;
         }
         openDetail(t, false);
+    }
+
+    @Override
+    public void onProfile(Tweet t) {
+        if (t == null) return;
+        String sn = t.screenName == null ? "" : t.screenName.trim();
+        if (!sn.isEmpty()) openProfileByScreenName(sn);
     }
 
     private void openDetail(Tweet t, boolean focusReply) {
@@ -2021,6 +2432,8 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (overlayBlankWatchdog != null) main.removeCallbacks(overlayBlankWatchdog);
+        closeOverlayPopup();
         if (webPermissionHelper != null) webPermissionHelper.cancel();
         if (probeDialog != null && probeDialog.isShowing()) probeDialog.dismiss();
         if (EngineBus.getEngine() == engine) EngineBus.setEngine(null);

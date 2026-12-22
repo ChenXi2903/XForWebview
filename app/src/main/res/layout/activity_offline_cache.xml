@@ -1,215 +1,295 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/xfw_bg"
-    android:orientation="vertical">
+    android:background="@color/xfw_bg">
 
-    <!-- 顶部栏 -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <ImageView
-            android:id="@+id/btnOfflineBack"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:layout_marginStart="4dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="返回"
-            android:padding="11dp"
-            android:src="@drawable/ic_back" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/offline_title"
-                android:textColor="@color/xfw_text"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:text="@string/offline_subtitle"
-                android:textColor="@color/xfw_text_dim"
-                android:textSize="11sp" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/btnOfflineParams"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:layout_marginEnd="10dp"
-            android:background="@drawable/bg_pill_input"
-            android:gravity="center"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:text="@string/offline_params"
-            android:textColor="@color/xfw_text"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/xfw_border" />
-
-    <!-- 离线缓存控制区 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginTop="12dp"
-        android:layout_marginEnd="12dp"
-        android:background="@drawable/bg_card"
-        android:orientation="vertical"
-        android:padding="14dp">
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/swOfflineOn"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/offline_enable"
-            android:textColor="@color/xfw_text"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/tvOfflineStats"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:lineSpacingExtra="2dp"
-            android:text=""
-            android:textColor="@color/xfw_text_dim"
-            android:textSize="12sp" />
-
-        <ProgressBar
-            android:id="@+id/progressOffline"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="4dp"
-            android:layout_marginTop="10dp"
-            android:max="100"
-            android:progressBackgroundTint="@color/xfw_border"
-            android:progressTint="@color/xfw_blue"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/tvOfflineProgress"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:lineSpacingExtra="2dp"
-            android:text=""
-            android:textColor="@color/xfw_text_dim"
-            android:textSize="12sp" />
-
+        <!-- 顶部栏 -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_height="52dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/btnStartCache"
+            <ImageView
+                android:id="@+id/btnOfflineBack"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="返回"
+                android:padding="11dp"
+                android:src="@drawable/ic_back" />
+
+            <LinearLayout
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_pill_blue"
-                android:gravity="center"
-                android:text="@string/offline_start"
-                android:textColor="@color/xfw_white"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/offline_title"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:text="@string/offline_subtitle"
+                    android:textColor="@color/xfw_text_dim"
+                    android:textSize="11sp" />
+            </LinearLayout>
 
             <TextView
-                android:id="@+id/btnStopCache"
+                android:id="@+id/btnOfflineParams"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginStart="8dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="10dp"
                 android:background="@drawable/bg_pill_input"
                 android:gravity="center"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
-                android:text="@string/offline_stop"
+                android:text="@string/offline_params"
                 android:textColor="@color/xfw_text"
-                android:textSize="14sp"
-                android:visibility="gone" />
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <LinearLayout
+        <View
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
+            android:layout_height="1dp"
+            android:background="@color/xfw_border" />
+
+        <!-- 离线内容列表（独立于主界面） -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/offlineList"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingBottom="16dp"
+                android:scrollbars="none" />
 
             <TextView
-                android:id="@+id/btnCleanCount"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_input"
+                android:id="@+id/tvOfflineEmpty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
                 android:gravity="center"
-                android:text="@string/offline_clean_count"
-                android:textColor="@color/xfw_text"
+                android:lineSpacingExtra="4dp"
+                android:paddingStart="32dp"
+                android:paddingEnd="32dp"
+                android:text="@string/offline_empty"
+                android:textColor="@color/xfw_text_dim"
                 android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/btnClearOffline"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_input"
-                android:gravity="center"
-                android:text="@string/offline_clear"
-                android:textColor="#FFE0245E"
-                android:textSize="13sp" />
-        </LinearLayout>
+        </FrameLayout>
     </LinearLayout>
 
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginTop="12dp"
-        android:background="@color/xfw_border" />
-
-    <!-- 离线内容列表（独立于主界面） -->
+    <!-- 悬浮层：可收起为右上角悬浮球，支持拖动与锁定 -->
     <FrameLayout
+        android:id="@+id/offlineFloatLayer"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_height="match_parent"
+        android:clipChildren="false">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/offlineList"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingBottom="16dp"
-            android:scrollbars="none" />
-
-        <TextView
-            android:id="@+id/tvOfflineEmpty"
+        <LinearLayout
+            android:id="@+id/offlinePanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center"
-            android:lineSpacingExtra="4dp"
-            android:paddingStart="32dp"
-            android:paddingEnd="32dp"
-            android:text="@string/offline_empty"
-            android:textColor="@color/xfw_text_dim"
-            android:textSize="13sp" />
+            android:layout_gravity="top|start"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="64dp"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/bg_card"
+            android:elevation="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:id="@+id/offlinePanelHeader"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="缓存操作"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnFloatLock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:gravity="center"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:text="锁定"
+                    android:textColor="@color/xfw_blue"
+                    android:textSize="12sp" />
+
+                <ImageView
+                    android:id="@+id/btnCollapsePanel"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="收起为悬浮球"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_close" />
+            </LinearLayout>
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swOfflineOn"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/offline_enable"
+                android:textColor="@color/xfw_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/tvOfflineStats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingExtra="2dp"
+                android:text=""
+                android:textColor="@color/xfw_text_dim"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvOfflineAutoStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text=""
+                android:textColor="@color/xfw_text_dim"
+                android:textSize="11sp" />
+
+            <ProgressBar
+                android:id="@+id/progressOffline"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="8dp"
+                android:max="100"
+                android:progressBackgroundTint="@color/xfw_border"
+                android:progressTint="@color/xfw_blue"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvOfflineProgress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:lineSpacingExtra="2dp"
+                android:text=""
+                android:textColor="@color/xfw_text_dim"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnStartCache"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_blue"
+                    android:gravity="center"
+                    android:text="@string/offline_start"
+                    android:textColor="@color/xfw_white"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnStopCache"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_pill_input"
+                    android:gravity="center"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="@string/offline_stop"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnCleanCount"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_input"
+                    android:gravity="center"
+                    android:text="@string/offline_clean_count"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btnClearOffline"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_input"
+                    android:gravity="center"
+                    android:text="@string/offline_clear"
+                    android:textColor="#FFE0245E"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/offlineFloatBall"
+            android:layout_width="54dp"
+            android:layout_height="54dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="64dp"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/bg_floating_ball"
+            android:clickable="true"
+            android:contentDescription="展开离线缓存操作面板"
+            android:elevation="12dp"
+            android:focusable="true"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:padding="14dp"
+                android:src="@drawable/ic_refresh"
+                android:tint="@color/xfw_white" />
+        </FrameLayout>
     </FrameLayout>
-</LinearLayout>
+</FrameLayout>

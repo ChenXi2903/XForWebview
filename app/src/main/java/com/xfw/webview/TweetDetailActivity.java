@@ -471,10 +471,24 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     public void onOpen(Tweet t) {
+        if (t != null && t.isUser) { onProfile(t); return; }
         if (t.id != null && t.id.equals(focalId)) return;
         Intent i = new Intent(this, TweetDetailActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         if (offlineMode) i.putExtra("offline_mode", true);
+        startActivity(i);
+    }
+
+    @Override
+    public void onProfile(Tweet t) {
+        if (t == null) return;
+        String sn = t.screenName == null ? "" : t.screenName.trim();
+        if (sn.isEmpty()) {
+            Toast.makeText(this, "这条内容未保存作者信息", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent i = new Intent(this, ProfileActivity.class);
+        i.putExtra(ProfileActivity.EXTRA_SCREEN_NAME, sn);
         startActivity(i);
     }
 

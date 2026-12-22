@@ -87,7 +87,7 @@
     <string name="settings_diag_section">诊断</string>
     <string name="settings_show_log">查看引擎日志</string>
     <string name="settings_about_section">关于</string>
-    <string name="settings_about_text">XFW（X for Webview）1.1.0\n原生界面 + 后台网页引擎的 X 客户端替代方案。</string>
+    <string name="settings_about_text">XFW（X for Webview）1.2.0\n原生界面 + 后台网页引擎的 X 客户端替代方案。</string>
     <string name="settings_advanced_section">高级参数</string>
     <string name="settings_advanced_entry">自定义数值与阈值</string>
     <string name="settings_advanced_desc">集中调整主页缓存预算、自动播放停留/可见比例、首帧超时与重试、翻译超时与重试。所有项目仅接受限定范围内的整数，不允许字母、负数、小数或科学计数法。</string>

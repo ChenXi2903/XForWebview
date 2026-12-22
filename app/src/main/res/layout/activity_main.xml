@@ -478,6 +478,50 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- 覆盖层网页加载失败/白屏兜底 -->
+        <LinearLayout
+            android:id="@+id/overlayErrorBox"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/xfw_bg"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="32dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:alpha="0.75"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_error" />
+
+            <TextView
+                android:id="@+id/tvOverlayError"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:lineSpacingExtra="2dp"
+                android:text="页面加载失败"
+                android:textColor="@color/xfw_text"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/btnOverlayRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/bg_pill_blue"
+                android:gravity="center"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:text="重新加载"
+                android:textColor="@color/xfw_white"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <!-- 完整 WebView 模式下的悬浮设置按钮（保证设置页永远可达） -->
         <ImageView
             android:id="@+id/floatingSettings"

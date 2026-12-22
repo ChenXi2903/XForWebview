@@ -46,6 +46,15 @@ public class Prefs {
     private static final String K_OFFLINE_INCLUDE_AUTHOR = "offline_include_author";
     private static final String K_OFFLINE_INTERACTIONS = "offline_interactions";
     private static final String K_OFFLINE_MAX_AGE_DAYS = "offline_max_age_days";
+    private static final String K_OFFLINE_AUTO_WIFI = "offline_auto_wifi";
+    private static final String K_OFFLINE_AUTO_LEAD_HOURS = "offline_auto_lead_hours";
+    private static final String K_OFFLINE_FLOAT_COLLAPSED = "offline_float_collapsed";
+    private static final String K_OFFLINE_FLOAT_LOCKED = "offline_float_locked";
+    private static final String K_OFFLINE_BALL_TX = "offline_ball_tx";
+    private static final String K_OFFLINE_BALL_TY = "offline_ball_ty";
+    private static final String K_OFFLINE_PANEL_TX = "offline_panel_tx";
+    private static final String K_OFFLINE_PANEL_TY = "offline_panel_ty";
+    private static final String K_SELF_SCREEN_NAME = "self_screen_name";
 
     public static final String DEFAULT_CLASH_PKG = "com.github.kr328.clash";
 
@@ -103,6 +112,9 @@ public class Prefs {
     public static final int DEF_OFFLINE_MAX_AGE_DAYS = 7;
     public static final int MIN_OFFLINE_MAX_AGE_DAYS = 1;
     public static final int MAX_OFFLINE_MAX_AGE_DAYS = 30;
+    public static final int DEF_OFFLINE_AUTO_LEAD_HOURS = 24;
+    public static final int MIN_OFFLINE_AUTO_LEAD_HOURS = 1;
+    public static final int MAX_OFFLINE_AUTO_LEAD_HOURS = 24;
 
     private final SharedPreferences sp;
 
@@ -260,6 +272,37 @@ public class Prefs {
     /** 离线帖子缓存有效期（天）：超过后进入离线界面时自动清理。 */
     public int offlineMaxAgeDays() { return bounded(K_OFFLINE_MAX_AGE_DAYS, DEF_OFFLINE_MAX_AGE_DAYS, MIN_OFFLINE_MAX_AGE_DAYS, MAX_OFFLINE_MAX_AGE_DAYS); }
     public void setOfflineMaxAgeDays(int v) { putBounded(K_OFFLINE_MAX_AGE_DAYS, v, MIN_OFFLINE_MAX_AGE_DAYS, MAX_OFFLINE_MAX_AGE_DAYS); }
+
+    /** WiFi 下自动更新离线缓存：默认关闭。 */
+    public boolean offlineAutoWifi() { return sp.getBoolean(K_OFFLINE_AUTO_WIFI, false); }
+    public void setOfflineAutoWifi(boolean v) { sp.edit().putBoolean(K_OFFLINE_AUTO_WIFI, v).apply(); }
+
+    /** 提前多少小时进入可自动刷新窗口（1–24 小时）。 */
+    public int offlineAutoLeadHours() { return bounded(K_OFFLINE_AUTO_LEAD_HOURS, DEF_OFFLINE_AUTO_LEAD_HOURS, MIN_OFFLINE_AUTO_LEAD_HOURS, MAX_OFFLINE_AUTO_LEAD_HOURS); }
+    public void setOfflineAutoLeadHours(int v) { putBounded(K_OFFLINE_AUTO_LEAD_HOURS, v, MIN_OFFLINE_AUTO_LEAD_HOURS, MAX_OFFLINE_AUTO_LEAD_HOURS); }
+
+    public boolean offlineFloatCollapsed() { return sp.getBoolean(K_OFFLINE_FLOAT_COLLAPSED, false); }
+    public void setOfflineFloatCollapsed(boolean v) { sp.edit().putBoolean(K_OFFLINE_FLOAT_COLLAPSED, v).apply(); }
+
+    public boolean offlineFloatLocked() { return sp.getBoolean(K_OFFLINE_FLOAT_LOCKED, false); }
+    public void setOfflineFloatLocked(boolean v) { sp.edit().putBoolean(K_OFFLINE_FLOAT_LOCKED, v).apply(); }
+
+    public int offlineBallTx() { return sp.getInt(K_OFFLINE_BALL_TX, 0); }
+    public int offlineBallTy() { return sp.getInt(K_OFFLINE_BALL_TY, 0); }
+    public void setOfflineBallTx(int v) { sp.edit().putInt(K_OFFLINE_BALL_TX, v).apply(); }
+    public void setOfflineBallTy(int v) { sp.edit().putInt(K_OFFLINE_BALL_TY, v).apply(); }
+
+    public int offlinePanelTx() { return sp.getInt(K_OFFLINE_PANEL_TX, 0); }
+    public int offlinePanelTy() { return sp.getInt(K_OFFLINE_PANEL_TY, 0); }
+    public void setOfflinePanelTx(int v) { sp.edit().putInt(K_OFFLINE_PANEL_TX, v).apply(); }
+    public void setOfflinePanelTy(int v) { sp.edit().putInt(K_OFFLINE_PANEL_TY, v).apply(); }
+
+    public String selfScreenName() { return sp.getString(K_SELF_SCREEN_NAME, ""); }
+    public void setSelfScreenName(String v) {
+        String s = v == null ? "" : v.trim();
+        if (s.startsWith("@")) s = s.substring(1);
+        sp.edit().putString(K_SELF_SCREEN_NAME, s).apply();
+    }
 
     public int forceRefreshToken() { return sp.getInt(K_FORCE_REFRESH, 0); }
     public void requestForceRefresh() { sp.edit().putInt(K_FORCE_REFRESH, forceRefreshToken() + 1).apply(); }

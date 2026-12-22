@@ -375,6 +375,45 @@ public class EngineController {
         web.loadUrl(HOME_URL);
     }
 
+    /** Loads another trusted X page in a dedicated engine (used by the native profile screen). */
+    public void loadUrl(String url) {
+        if (web == null || url == null || url.isEmpty()) return;
+        try {
+            Uri u = Uri.parse(url);
+            if (!isAllowedEngineHost(u.getHost())) return;
+            loaded = true;
+            hookReady = false;
+            scanStarted = false;
+            scanDone = false;
+            web.loadUrl(url);
+        } catch (Throwable t) {
+            LogBus.add("engine loadUrl failed: " + t);
+        }
+    }
+
+    public void reloadCurrent() {
+        if (web == null) return;
+        loaded = true;
+        hookReady = false;
+        web.reload();
+    }
+
+    public void destroy() {
+        main.post(() -> {
+            if (web != null) {
+                try {
+                    web.stopLoading();
+                    web.loadUrl("about:blank");
+                    web.destroy();
+                } catch (Throwable ignored) {}
+                web = null;
+            }
+            loaded = false;
+            hookReady = false;
+            synchronized (txCallbacks) { txCallbacks.clear(); }
+        });
+    }
+
     public String getUrl() {
         return web != null ? web.getUrl() : null;
     }
@@ -478,6 +517,29 @@ public class EngineController {
             call("reply", a, cb);
         } catch (Exception e) {
             if (cb != null) cb.onResult(false, String.valueOf(e), "reply");
+        }
+    }
+
+    public void loadMoreUserTweets(String userId, String cursor, String tag, TxCallback cb) {
+        try {
+            JSONObject a = new JSONObject();
+            a.put("userId", userId == null ? "" : userId);
+            if (cursor != null && !cursor.isEmpty()) a.put("cursor", cursor);
+            if (tag != null && !tag.isEmpty()) a.put("tag", tag);
+            call("userTweets", a, cb);
+        } catch (Exception e) {
+            if (cb != null) cb.onResult(false, String.valueOf(e), "userTweets");
+        }
+    }
+
+    public void follow(String userId, boolean want, TxCallback cb) {
+        try {
+            JSONObject a = new JSONObject();
+            a.put("userId", userId == null ? "" : userId);
+            a.put("want", want);
+            call("follow", a, cb);
+        } catch (Exception e) {
+            if (cb != null) cb.onResult(false, String.valueOf(e), "follow");
         }
     }
 
