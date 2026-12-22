@@ -9,6 +9,7 @@ import android.text.TextUtils;
 import android.view.View;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -21,10 +22,12 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.web.WebPermissionHelper;
 
 /** In-app browser used for links found inside posts (never kicks out to the system browser by default). */
 public class WebBrowserActivity extends AppCompatActivity {
@@ -36,6 +39,7 @@ public class WebBrowserActivity extends AppCompatActivity {
     private ImageView btnClose, btnRefresh;
     private TextView btnExternal;
     private String startUrl = "";
+    private WebPermissionHelper permissionHelper;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -43,6 +47,7 @@ public class WebBrowserActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_web_browser);
         prefs = new Prefs(this);
+        permissionHelper = new WebPermissionHelper(this);
 
         webView = findViewById(R.id.browserWebView);
         progress = findViewById(R.id.browserProgress);
@@ -157,6 +162,12 @@ public class WebBrowserActivity extends AppCompatActivity {
                 }
                 return true;
             }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (permissionHelper != null) permissionHelper.handle(request);
+                else if (request != null) request.deny();
+            }
         });
 
         if (!TextUtils.isEmpty(givenTitle)) tvTitle.setText(givenTitle);
@@ -164,6 +175,21 @@ public class WebBrowserActivity extends AppCompatActivity {
         tvUrl.setText(host != null ? host : startUrl);
         LogBus.add("open in-app browser: " + startUrl);
         webView.loadUrl(startUrl);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (permissionHelper != null) {
+            permissionHelper.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (permissionHelper != null) permissionHelper.cancel();
     }
 
     @Override

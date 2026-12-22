@@ -30,6 +30,8 @@ import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.content.FileProvider;
 
 import com.xfw.webview.data.FeedStore;
+import com.xfw.webview.data.OfflineActionQueue;
+import com.xfw.webview.data.OfflineStore;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.net.ClashLauncher;
 import com.xfw.webview.net.ConnectivityProbe;
@@ -58,9 +60,9 @@ public class SettingsActivity extends AppCompatActivity {
     private FeedStore store;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private SwitchCompat swModeWeb, swProbeOnStart, swAutoClash, swTabGuard, swAutoTranslate;
+    private SwitchCompat swModeWeb, swProbeOnStart, swAutoClash, swTabGuard, swAutoTranslate, swOfflineCache;
     private EditText etClashPkg, etUa;
-    private TextView tvProbeResult, tvAdvancedSummary;
+    private TextView tvProbeResult, tvAdvancedSummary, tvOfflineSummary;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,10 +76,12 @@ public class SettingsActivity extends AppCompatActivity {
         swAutoClash = findViewById(R.id.swAutoClash);
         swTabGuard = findViewById(R.id.swTabGuard);
         swAutoTranslate = findViewById(R.id.swAutoTranslate);
+        swOfflineCache = findViewById(R.id.swOfflineCache);
         etClashPkg = findViewById(R.id.etClashPkg);
         etUa = findViewById(R.id.etUa);
         tvProbeResult = findViewById(R.id.tvProbeResult);
         tvAdvancedSummary = findViewById(R.id.tvAdvancedSummary);
+        tvOfflineSummary = findViewById(R.id.tvOfflineSummary);
 
         // Load current values
         swModeWeb.setChecked(prefs.isWebMode());
@@ -85,6 +89,7 @@ public class SettingsActivity extends AppCompatActivity {
         swAutoClash.setChecked(prefs.autoClash());
         swTabGuard.setChecked(prefs.tabGuard());
         swAutoTranslate.setChecked(prefs.autoTranslate());
+        swOfflineCache.setChecked(prefs.offlineCacheEnabled());
         etClashPkg.setText(prefs.clashPkg());
         etUa.setText(prefs.customUa());
 
@@ -93,6 +98,12 @@ public class SettingsActivity extends AppCompatActivity {
         swAutoClash.setOnCheckedChangeListener((b, checked) -> prefs.setAutoClash(checked));
         swTabGuard.setOnCheckedChangeListener((b, checked) -> prefs.setTabGuard(checked));
         swAutoTranslate.setOnCheckedChangeListener((b, checked) -> prefs.setAutoTranslate(checked));
+        swOfflineCache.setOnCheckedChangeListener((b, checked) -> {
+            prefs.setOfflineCacheEnabled(checked);
+            updateOfflineSummary();
+        });
+        findViewById(R.id.btnOpenOfflineCache).setOnClickListener(v ->
+                startActivity(new Intent(this, OfflineCacheActivity.class)));
 
         findViewById(R.id.btnSettingsBack).setOnClickListener(v -> finish());
 
@@ -106,6 +117,7 @@ public class SettingsActivity extends AppCompatActivity {
         });
 
         findViewById(R.id.btnClearCache).setOnClickListener(v -> confirm(R.string.settings_clear_cache, () -> {
+            // 只清理主界面普通缓存；离线下载内容在独立界面里单独清空。
             store.clearAll();
             File imgDir = new File(getCacheDir(), "imgcache");
             deleteRecursively(imgDir);
@@ -127,12 +139,32 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.btnExportLog).setOnClickListener(v -> exportLog());
         findViewById(R.id.btnAdvancedSettings).setOnClickListener(v -> showAdvancedDialog());
         updateAdvancedSummary();
+        updateOfflineSummary();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         updateAdvancedSummary();
+        if (swOfflineCache != null && prefs != null) {
+            swOfflineCache.setChecked(prefs.offlineCacheEnabled());
+        }
+        updateOfflineSummary();
+    }
+
+    private void updateOfflineSummary() {
+        if (tvOfflineSummary == null || prefs == null) return;
+        OfflineStore.Data data = new OfflineStore(this).load();
+        int pending = OfflineActionQueue.pendingCount(this);
+        String commentMode = !prefs.offlineKeepComments() ? "不保留"
+                : (prefs.offlineAllComments() ? "全部（单帖上限 300）" : "最多 " + prefs.offlineCommentLimit() + " 条");
+        tvOfflineSummary.setText("当前：" + (prefs.offlineCacheEnabled() ? "已开启" : "未开启（默认关闭）")
+                + "；媒体帖 " + prefs.offlineMediaLimit() + " / 文本帖 " + prefs.offlineTextLimit()
+                + "；有效期 " + prefs.offlineMaxAgeDays() + " 天"
+                + "；评论 " + commentMode
+                + "；作者信息 " + (prefs.offlineIncludeAuthor() ? "保留" : "不保留")
+                + "；离线点赞/回复 " + (prefs.offlineInteractions() ? "开启" : "关闭")
+                + "\n已缓存 " + data.tweets.size() + " 条帖子 · 待同步 " + pending + " 条");
     }
 
     private void updateAdvancedSummary() {
@@ -452,6 +484,9 @@ public class SettingsActivity extends AppCompatActivity {
             WebStorage.getInstance().deleteAllData();
         } catch (Throwable ignored) {}
         store.clearAll();
+        new OfflineStore(this).clear();
+        OfflineActionQueue.clear(this);
+        ImageLoader.get(this).clearOfflineCache();
         prefs.clearTransient();
         LogBus.clear();
         Toast.makeText(this, R.string.cleared_all, Toast.LENGTH_SHORT).show();
@@ -506,6 +541,17 @@ public class SettingsActivity extends AppCompatActivity {
                 .append(", probe_on_start=").append(prefs.probeOnStart())
                 .append(", auto_clash=").append(prefs.autoClash())
                 .append(", clash_pkg=").append(prefs.clashPkg()).append("\n");
+        sb.append("离线缓存: enabled=").append(prefs.offlineCacheEnabled())
+                .append(", media_limit=").append(prefs.offlineMediaLimit())
+                .append(", text_limit=").append(prefs.offlineTextLimit())
+                .append(", keep_comments=").append(prefs.offlineKeepComments())
+                .append(", all_comments=").append(prefs.offlineAllComments())
+                .append(", comment_limit=").append(prefs.offlineCommentLimit())
+                .append(", max_age_days=").append(prefs.offlineMaxAgeDays())
+                .append(", include_author=").append(prefs.offlineIncludeAuthor())
+                .append(", offline_interactions=").append(prefs.offlineInteractions()).append("\n");
+        sb.append("离线缓存帖子: ").append(new OfflineStore(this).load().tweets.size())
+                .append(", 待同步操作: ").append(OfflineActionQueue.pendingCount(this)).append("\n");
         sb.append("登录状态(auth_token): ").append(EngineController.hasAuthCookie()).append("\n");
         sb.append("已缓存接口编号数量: ").append(prefs.getQueries().size()).append("\n");
         List<String> lines = LogBus.snapshot();

@@ -20,6 +20,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -31,6 +33,7 @@ public class ImageLoader {
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final File diskDir;
+    private final File offlineDir;
     private final String ua;
 
     private ImageLoader(Context c) {
@@ -45,6 +48,9 @@ public class ImageLoader {
         diskDir = new File(ctx.getCacheDir(), "imgcache");
         if (!diskDir.exists()) //noinspection ResultOfMethodCallIgnored
             diskDir.mkdirs();
+        // Persistent image store used ONLY by the offline-download feature. It lives in filesDir
+        // so the system cache cleaner won't evict archived media, and is independent from imgcache.
+        offlineDir = new File(ctx.getFilesDir(), "offline_images");
         ua = Prefs.defaultUa(ctx);
     }
 
@@ -83,6 +89,12 @@ public class ImageLoader {
                     bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
                 }
                 if (bmp == null) {
+                    File offline = offlineFile(url);
+                    if (offline != null && offline.exists()) {
+                        bmp = BitmapFactory.decodeFile(offline.getAbsolutePath());
+                    }
+                }
+                if (bmp == null) {
                     bmp = download(url);
                     if (bmp != null) {
                         try (FileOutputStream out = new FileOutputStream(f)) {
@@ -110,6 +122,90 @@ public class ImageLoader {
         } else {
             iv.setImageBitmap(bmp);
         }
+    }
+
+    private File offlineFile(String url) {
+        if (url == null || url.isEmpty()) return null;
+        return new File(offlineDir, hash(url));
+    }
+
+    /**
+     * Downloads an image into the persistent offline store (and the normal disk cache when available).
+     * Called from the offline-cache builder on a worker thread. Returns true when the image is archived.
+     */
+    public boolean cacheForOffline(String url) {
+        if (url == null || url.trim().isEmpty()) return true;
+        File target = offlineFile(url);
+        if (target == null) return false;
+        if (target.exists() && target.length() > 0) return true;
+        File cached = new File(diskDir, hash(url));
+        if (cached.exists() && cached.length() > 0) {
+            if (copyFile(cached, target)) return true;
+        }
+        Bitmap bmp = download(url);
+        if (bmp == null) return false;
+        if (!offlineDir.exists()) //noinspection ResultOfMethodCallIgnored
+            offlineDir.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+        } catch (Throwable t) {
+            return false;
+        }
+        try (FileOutputStream out = new FileOutputStream(cached)) {
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+        } catch (Throwable ignored) {}
+        mem.put(url, bmp);
+        return target.exists() && target.length() > 0;
+    }
+
+    /** Deletes archived images that are no longer referenced by any remaining cached post/detail. */
+    public void retainOnlyOffline(Set<String> urls) {
+        if (!offlineDir.exists()) return;
+        Set<String> keep = new HashSet<>();
+        if (urls != null) {
+            for (String u : urls) {
+                if (u != null && !u.isEmpty()) keep.add(hash(u));
+            }
+        }
+        File[] files = offlineDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f == null) continue;
+            if (!keep.contains(f.getName())) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        }
+    }
+
+    public void clearOfflineCache() {
+        deleteRecursively(offlineDir);
+        mem.evictAll();
+    }
+
+    private static boolean copyFile(File src, File dst) {
+        try {
+            File parent = dst.getParentFile();
+            if (parent != null && !parent.exists()) //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            try (InputStream in = new java.io.FileInputStream(src);
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+            }
+            return dst.exists() && dst.length() > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRecursively(k);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     private Bitmap download(String url) {

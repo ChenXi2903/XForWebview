@@ -36,6 +36,16 @@ public class Prefs {
     private static final String K_GIF_RETRIES = "adv_gif_retries";
     private static final String K_TRANSLATE_TIMEOUT_SEC = "adv_translate_timeout_sec";
     private static final String K_TRANSLATE_RETRIES = "adv_translate_retries";
+    // 离线缓存（测试功能，默认关闭）
+    private static final String K_OFFLINE_ENABLED = "offline_cache_enabled";
+    private static final String K_OFFLINE_MEDIA_LIMIT = "offline_media_limit";
+    private static final String K_OFFLINE_TEXT_LIMIT = "offline_text_limit";
+    private static final String K_OFFLINE_KEEP_COMMENTS = "offline_keep_comments";
+    private static final String K_OFFLINE_COMMENT_LIMIT = "offline_comment_limit";
+    private static final String K_OFFLINE_ALL_COMMENTS = "offline_all_comments";
+    private static final String K_OFFLINE_INCLUDE_AUTHOR = "offline_include_author";
+    private static final String K_OFFLINE_INTERACTIONS = "offline_interactions";
+    private static final String K_OFFLINE_MAX_AGE_DAYS = "offline_max_age_days";
 
     public static final String DEFAULT_CLASH_PKG = "com.github.kr328.clash";
 
@@ -78,6 +88,21 @@ public class Prefs {
     public static final int DEF_TRANSLATE_RETRIES = 5;
     public static final int MIN_TRANSLATE_RETRIES = 0;
     public static final int MAX_TRANSLATE_RETRIES = 5;
+
+    public static final int DEF_OFFLINE_MEDIA_LIMIT = 40;
+    public static final int MIN_OFFLINE_MEDIA_LIMIT = 0;
+    public static final int MAX_OFFLINE_MEDIA_LIMIT = 200;
+    public static final int DEF_OFFLINE_TEXT_LIMIT = 120;
+    public static final int MIN_OFFLINE_TEXT_LIMIT = 0;
+    public static final int MAX_OFFLINE_TEXT_LIMIT = 500;
+    public static final int DEF_OFFLINE_COMMENT_LIMIT = 15;
+    public static final int MIN_OFFLINE_COMMENT_LIMIT = 1;
+    public static final int MAX_OFFLINE_COMMENT_LIMIT = 200;
+    public static final int OFFLINE_ALL_COMMENTS_HARD_MAX = 300;
+    public static final int OFFLINE_ACTION_QUEUE_MAX = 50;
+    public static final int DEF_OFFLINE_MAX_AGE_DAYS = 7;
+    public static final int MIN_OFFLINE_MAX_AGE_DAYS = 1;
+    public static final int MAX_OFFLINE_MAX_AGE_DAYS = 30;
 
     private final SharedPreferences sp;
 
@@ -206,6 +231,35 @@ public class Prefs {
 
     public int translateMaxRetries() { return bounded(K_TRANSLATE_RETRIES, DEF_TRANSLATE_RETRIES, MIN_TRANSLATE_RETRIES, MAX_TRANSLATE_RETRIES); }
     public void setTranslateMaxRetries(int v) { putBounded(K_TRANSLATE_RETRIES, v, MIN_TRANSLATE_RETRIES, MAX_TRANSLATE_RETRIES); }
+
+    /** 离线缓存/离线下载（测试功能）：默认关闭，只在独立离线界面访问缓存内容。 */
+    public boolean offlineCacheEnabled() { return sp.getBoolean(K_OFFLINE_ENABLED, false); }
+    public void setOfflineCacheEnabled(boolean v) { sp.edit().putBoolean(K_OFFLINE_ENABLED, v).apply(); }
+
+    public int offlineMediaLimit() { return bounded(K_OFFLINE_MEDIA_LIMIT, DEF_OFFLINE_MEDIA_LIMIT, MIN_OFFLINE_MEDIA_LIMIT, MAX_OFFLINE_MEDIA_LIMIT); }
+    public void setOfflineMediaLimit(int v) { putBounded(K_OFFLINE_MEDIA_LIMIT, v, MIN_OFFLINE_MEDIA_LIMIT, MAX_OFFLINE_MEDIA_LIMIT); }
+
+    public int offlineTextLimit() { return bounded(K_OFFLINE_TEXT_LIMIT, DEF_OFFLINE_TEXT_LIMIT, MIN_OFFLINE_TEXT_LIMIT, MAX_OFFLINE_TEXT_LIMIT); }
+    public void setOfflineTextLimit(int v) { putBounded(K_OFFLINE_TEXT_LIMIT, v, MIN_OFFLINE_TEXT_LIMIT, MAX_OFFLINE_TEXT_LIMIT); }
+
+    public boolean offlineKeepComments() { return sp.getBoolean(K_OFFLINE_KEEP_COMMENTS, true); }
+    public void setOfflineKeepComments(boolean v) { sp.edit().putBoolean(K_OFFLINE_KEEP_COMMENTS, v).apply(); }
+
+    public int offlineCommentLimit() { return bounded(K_OFFLINE_COMMENT_LIMIT, DEF_OFFLINE_COMMENT_LIMIT, MIN_OFFLINE_COMMENT_LIMIT, MAX_OFFLINE_COMMENT_LIMIT); }
+    public void setOfflineCommentLimit(int v) { putBounded(K_OFFLINE_COMMENT_LIMIT, v, MIN_OFFLINE_COMMENT_LIMIT, MAX_OFFLINE_COMMENT_LIMIT); }
+
+    public boolean offlineAllComments() { return sp.getBoolean(K_OFFLINE_ALL_COMMENTS, false); }
+    public void setOfflineAllComments(boolean v) { sp.edit().putBoolean(K_OFFLINE_ALL_COMMENTS, v).apply(); }
+
+    public boolean offlineIncludeAuthor() { return sp.getBoolean(K_OFFLINE_INCLUDE_AUTHOR, true); }
+    public void setOfflineIncludeAuthor(boolean v) { sp.edit().putBoolean(K_OFFLINE_INCLUDE_AUTHOR, v).apply(); }
+
+    public boolean offlineInteractions() { return sp.getBoolean(K_OFFLINE_INTERACTIONS, false); }
+    public void setOfflineInteractions(boolean v) { sp.edit().putBoolean(K_OFFLINE_INTERACTIONS, v).apply(); }
+
+    /** 离线帖子缓存有效期（天）：超过后进入离线界面时自动清理。 */
+    public int offlineMaxAgeDays() { return bounded(K_OFFLINE_MAX_AGE_DAYS, DEF_OFFLINE_MAX_AGE_DAYS, MIN_OFFLINE_MAX_AGE_DAYS, MAX_OFFLINE_MAX_AGE_DAYS); }
+    public void setOfflineMaxAgeDays(int v) { putBounded(K_OFFLINE_MAX_AGE_DAYS, v, MIN_OFFLINE_MAX_AGE_DAYS, MAX_OFFLINE_MAX_AGE_DAYS); }
 
     public int forceRefreshToken() { return sp.getInt(K_FORCE_REFRESH, 0); }
     public void requestForceRefresh() { sp.edit().putInt(K_FORCE_REFRESH, forceRefreshToken() + 1).apply(); }

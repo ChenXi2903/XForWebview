@@ -18,6 +18,7 @@ import android.view.inputmethod.EditorInfo;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceResponse;
@@ -45,6 +46,7 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.xfw.webview.data.FeedStore;
+import com.xfw.webview.data.OfflineActionQueue;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
 import com.xfw.webview.net.ClashLauncher;
@@ -54,6 +56,7 @@ import com.xfw.webview.util.LogBus;
 import com.xfw.webview.util.TranslationService;
 import com.xfw.webview.web.EngineBus;
 import com.xfw.webview.web.EngineController;
+import com.xfw.webview.web.WebPermissionHelper;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -95,6 +98,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private FrameLayout root;
     private View nativeShell, topBar, bottomNav, webOverlay, loginBar, floatingSettings;
     private WebView engineWebView, overlayWebView;
+    private WebPermissionHelper webPermissionHelper;
     private android.widget.ProgressBar overlayProgress;
     private TextView tvTopTitle, tvCachedTag, tvFeedStatus, searchStatus;
     private ImageView ivXLogo, btnCompose, btnSettings;
@@ -166,6 +170,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
         store = new FeedStore(this);
+        OfflineActionQueue.startNetworkWatcher(this);
         lastForceRefreshToken = prefs.forceRefreshToken();
         setContentView(R.layout.activity_main);
 
@@ -243,6 +248,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         engineWebView = findViewById(R.id.engineWebView);
         overlayWebView = findViewById(R.id.overlayWebView);
         overlayProgress = findViewById(R.id.overlayProgress);
+        webPermissionHelper = new WebPermissionHelper(this);
         tvTopTitle = findViewById(R.id.tvTopTitle);
         tvCachedTag = findViewById(R.id.tvCachedTag);
         tvFeedStatus = findViewById(R.id.tvFeedStatus);
@@ -550,6 +556,13 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 LogBus.add("overlay requested new window (popup); multiple windows disabled");
                 return false;
             }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                // 覆盖层里的登录页/X 网页标签请求摄像头或麦克风时，由用户确认后临时授予。
+                if (webPermissionHelper != null) webPermissionHelper.handle(request);
+                else if (request != null) request.deny();
+            }
         });
     }
 
@@ -596,6 +609,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             forceRefreshCurrentScreen();
         }
         updateAutoplayForTab();
+        OfflineActionQueue.flushIfPossible(this, engine, null);
         if (overlayMode != OVERLAY_NONE && webOverlay != null && webOverlay.getVisibility() == View.VISIBLE) {
             setOverlayPlaybackActive(true);
         } else if (isNativeTabActive()) {
@@ -1416,6 +1430,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     @Override
     public void onEngineReady(String url, boolean hasAuth) {
+        OfflineActionQueue.flushIfPossible(this, engine, null);
         if (overlayMode == OVERLAY_LOGIN) {
             maybeLoginSuccess(url);
         }
@@ -1429,6 +1444,8 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     @Override
     public void onGraphQLData(String op, JSONObject payload) {
         if ("HomeTimeline".equals(op) || "HomeLatestTimeline".equals(op)) {
+            // 离线下载构建器可能正在单独抓页；先广播原始 payload，再走原生主页既有逻辑（两条链路互不写入对方存储）。
+            EngineBus.dispatchHome(payload);
             handleHomePayload(payload);
         } else if ("TweetDetail".equals(op)) {
             EngineBus.dispatchDetail(payload);
@@ -1993,8 +2010,18 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (webPermissionHelper != null) {
+            webPermissionHelper.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (webPermissionHelper != null) webPermissionHelper.cancel();
         if (probeDialog != null && probeDialog.isShowing()) probeDialog.dismiss();
         if (EngineBus.getEngine() == engine) EngineBus.setEngine(null);
     }

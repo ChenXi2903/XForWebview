@@ -327,6 +327,65 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
+
+            <!-- 离线下载（测试） -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:text="@string/offline_section"
+                android:textColor="@color/xfw_blue"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swOfflineCache"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/offline_enable"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="@string/offline_enable_desc"
+                    android:textColor="@color/xfw_text_dim"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnOpenOfflineCache"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_pill_blue"
+                    android:gravity="center"
+                    android:text="@string/offline_open"
+                    android:textColor="@color/xfw_white"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvOfflineSummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text=""
+                    android:textColor="@color/xfw_text_dim"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
             <!-- 数据与缓存 -->
             <TextView
                 android:layout_width="wrap_content"

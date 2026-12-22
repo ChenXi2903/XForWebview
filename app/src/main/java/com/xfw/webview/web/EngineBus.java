@@ -10,8 +10,14 @@ public class EngineBus {
         void onDetailPayload(JSONObject payload);
     }
 
+    /** Secondary listener used by the offline-download builder to observe raw HomeTimeline pages. */
+    public interface HomeListener {
+        void onHomePayload(JSONObject payload);
+    }
+
     private static volatile EngineController engine;
     private static final ArrayList<DetailListener> detailListeners = new ArrayList<>();
+    private static final ArrayList<HomeListener> homeListeners = new ArrayList<>();
 
     public static void setEngine(EngineController e) { engine = e; }
     public static EngineController getEngine() { return engine; }
@@ -26,11 +32,29 @@ public class EngineBus {
         detailListeners.remove(l);
     }
 
-    public static void dispatchDetail(JSONObject payload) {
-        DetailListener l;
+    public static synchronized void setHomeListener(HomeListener l) {
+        if (l == null) return;
+        homeListeners.remove(l);
+        homeListeners.add(l);
+    }
+
+    public static synchronized void clearHomeListener(HomeListener l) {
+        homeListeners.remove(l);
+    }
+
+    public static void dispatchHome(JSONObject payload) {
+        HomeListener[] ls;
         synchronized (EngineBus.class) {
-            l = detailListeners.isEmpty() ? null : detailListeners.get(detailListeners.size() - 1);
+            ls = homeListeners.toArray(new HomeListener[0]);
         }
-        if (l != null) l.onDetailPayload(payload);
+        for (HomeListener l : ls) l.onHomePayload(payload);
+    }
+
+    public static void dispatchDetail(JSONObject payload) {
+        DetailListener[] ls;
+        synchronized (EngineBus.class) {
+            ls = detailListeners.toArray(new DetailListener[0]);
+        }
+        for (DetailListener l : ls) l.onDetailPayload(payload);
     }
 }

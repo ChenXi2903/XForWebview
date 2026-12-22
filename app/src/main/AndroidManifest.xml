@@ -4,6 +4,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 内置浏览器/覆盖网页在用户确认后使用摄像头、麦克风（后台引擎永远拒绝） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- 用于在设置页列出已安装应用，供用户选择任意代理/网络工具 -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -56,6 +61,13 @@
             android:exported="false"
             android:label="@string/settings_title"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode" />
+
+        <activity
+            android:name=".OfflineCacheActivity"
+            android:exported="false"
+            android:label="@string/offline_title"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MediaViewerActivity"

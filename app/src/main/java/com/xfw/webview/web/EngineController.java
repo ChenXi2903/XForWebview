@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -240,6 +241,15 @@ public class EngineController {
                     }
                 }
                 return true;
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                // 后台引擎完全无界面，绝不允许网页静默申请摄像头/麦克风。
+                LogBus.add("engine permission denied (headless): " + (request == null ? "null" : request.getOrigin()));
+                if (request != null) {
+                    try { request.deny(); } catch (Throwable ignored) {}
+                }
             }
         });
     }

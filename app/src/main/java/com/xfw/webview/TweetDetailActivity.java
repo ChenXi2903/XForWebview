@@ -16,14 +16,18 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.xfw.webview.data.FeedStore;
+import com.xfw.webview.data.OfflineActionQueue;
+import com.xfw.webview.data.OfflineStore;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
+import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.ui.TweetAdapter;
 import com.xfw.webview.util.LogBus;
 import com.xfw.webview.util.TranslationService;
@@ -34,7 +38,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -42,6 +48,7 @@ import java.util.Set;
 public class TweetDetailActivity extends AppCompatActivity implements TweetAdapter.Listener, EngineBus.DetailListener {
 
     private FeedStore store;
+    private OfflineStore offlineStore;
     private Prefs prefs;
     private EngineController engine;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -51,7 +58,9 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     private TweetAdapter adapter;
     private EditText replyInput;
     private TextView btnReplySend;
-    private View btnBack, btnDetailRefresh;
+    private View btnBack, btnDetailRefresh, btnDetailDelete, replyBar;
+    private boolean offlineMode = false;
+    private boolean offlineTopLevel = false;
 
     private String focalId = "";
     private Tweet focal;
@@ -68,8 +77,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_detail);
         store = new FeedStore(this);
+        offlineStore = new OfflineStore(this);
         prefs = new Prefs(this);
         engine = EngineBus.getEngine();
+        offlineMode = getIntent().getBooleanExtra("offline_mode", false);
 
         // Initial tweet passed from the list.
         try {
@@ -89,6 +100,8 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         btnReplySend = findViewById(R.id.btnReplySend);
         btnBack = findViewById(R.id.btnBack);
         btnDetailRefresh = findViewById(R.id.btnDetailRefresh);
+        btnDetailDelete = findViewById(R.id.btnDetailDelete);
+        replyBar = findViewById(R.id.replyBar);
 
         adapter = new TweetAdapter(this);
         adapter.setBigHeader(true);
@@ -100,30 +113,65 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         items.add(focal);
         adapter.setItems(items);
 
-        // Show cached version of this thread immediately if present.
-        FeedStore.DetailCache cached = store.loadDetail(focalId);
-        if (cached.focal != null) {
-            focal = cached.focal;
-            items.set(0, focal);
-            bottomCursor = cached.bottomCursor == null ? "" : cached.bottomCursor;
-            if (!cached.replies.isEmpty()) {
-                items.addAll(cached.replies);
+        if (offlineMode) {
+            // 独立离线详情：只读取 OfflineStore，绝不接触主界面 FeedStore，也不自动联网刷新。
+            OfflineStore.Data allOffline = offlineStore.load();
+            for (Tweet ot : allOffline.tweets) {
+                if (ot != null && focalId.equals(ot.id)) {
+                    offlineTopLevel = true;
+                    break;
+                }
+            }
+            OfflineStore.Detail od = allOffline.details.get(focalId);
+            if (od != null) {
+                if (od.focal != null) {
+                    focal = od.focal;
+                    items.set(0, focal);
+                }
+                if (od.replies != null) {
+                    Set<String> seen = new HashSet<>();
+                    seen.add(focalId);
+                    for (Tweet r : od.replies) {
+                        if (r != null && r.id != null && seen.add(r.id)) items.add(r);
+                    }
+                }
             }
             adapter.setItems(items);
-            autoTranslateList(items);
+            adapter.pauseAutoplay();
+            btnDetailRefresh.setVisibility(View.GONE);
+            btnDetailDelete.setVisibility(offlineTopLevel ? View.VISIBLE : View.GONE);
+            detailRefresh.setEnabled(false);
+            detailRefresh.setOnRefreshListener(() -> detailRefresh.setRefreshing(false));
+            boolean canInteract = prefs.offlineInteractions();
+            replyBar.setVisibility(canInteract ? View.VISIBLE : View.GONE);
+            btnDetailDelete.setOnClickListener(v -> confirmOfflineDelete());
+            Toast.makeText(this, "离线缓存模式 · 仅显示本地缓存内容", Toast.LENGTH_SHORT).show();
+        } else {
+            // 普通详情：沿用原来的 FeedStore 缓存与联网刷新逻辑。
+            FeedStore.DetailCache cached = store.loadDetail(focalId);
+            if (cached.focal != null) {
+                focal = cached.focal;
+                items.set(0, focal);
+                bottomCursor = cached.bottomCursor == null ? "" : cached.bottomCursor;
+                if (!cached.replies.isEmpty()) {
+                    items.addAll(cached.replies);
+                }
+                adapter.setItems(items);
+                autoTranslateList(items);
+            }
+            btnDetailRefresh.setOnClickListener(v -> refreshDetail());
+            detailRefresh.setOnRefreshListener(this::refreshDetail);
         }
 
         btnBack.setOnClickListener(v -> finish());
-        btnDetailRefresh.setOnClickListener(v -> refreshDetail());
         detailRefresh.setColorSchemeColors(0xFF1D9BF0);
         detailRefresh.setProgressBackgroundColorSchemeColor(0xFF16181C);
-        detailRefresh.setOnRefreshListener(this::refreshDetail);
         btnReplySend.setOnClickListener(v -> sendReply());
 
         detailList.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
-                if (dy < 0 || loading || loadingMore) return;
+                if (offlineMode || dy < 0 || loading || loadingMore) return;
                 LinearLayoutManager lm = (LinearLayoutManager) rv.getLayoutManager();
                 if (lm == null) return;
                 int last = lm.findLastVisibleItemPosition();
@@ -143,7 +191,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
-                if (newState != RecyclerView.SCROLL_STATE_IDLE) return;
+                if (offlineMode || newState != RecyclerView.SCROLL_STATE_IDLE) return;
                 if (!rv.canScrollVertically(1)) {
                     if (bottomCursor.isEmpty()) {
                         long now = System.currentTimeMillis();
@@ -158,9 +206,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             }
         });
 
-        EngineBus.setDetailListener(this);
+        if (!offlineMode) EngineBus.setDetailListener(this);
 
-        if (getIntent().getBooleanExtra("focus_reply", false)) {
+        if (getIntent().getBooleanExtra("focus_reply", false)
+                && (!offlineMode || prefs.offlineInteractions())) {
             replyInput.requestFocus();
             replyInput.postDelayed(() -> {
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -168,11 +217,15 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             }, 250);
         }
 
-        // Fetch fresh details from the background engine.
-        detailRefresh.post(this::refreshDetail);
+        // Fetch fresh details from the background engine (offline mode never auto-refreshes).
+        if (!offlineMode) detailRefresh.post(this::refreshDetail);
     }
 
     private void refreshDetail() {
+        if (offlineMode) {
+            detailRefresh.setRefreshing(false);
+            return;
+        }
         if (engine == null) {
             detailRefresh.setRefreshing(false);
             Toast.makeText(this, "后台引擎未就绪", Toast.LENGTH_SHORT).show();
@@ -202,7 +255,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     }
 
     private void loadMoreReplies() {
-        if (engine == null || bottomCursor.isEmpty()) return;
+        if (offlineMode || engine == null || bottomCursor.isEmpty()) return;
         final int seq = ++loadMoreSeq;
         loadingMore = true;
         engine.fetchDetail(focalId, bottomCursor, (ok, err, method) -> {
@@ -226,6 +279,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     public void onDetailPayload(JSONObject payload) {
+        if (offlineMode) return;
         String fid = payload.optString("focalId", "");
         if (!fid.isEmpty() && !fid.equals(focalId)) {
             // Also support payload without focalId matching when the focal tweet is in the payload.
@@ -308,6 +362,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             Toast.makeText(this, R.string.reply_empty, Toast.LENGTH_SHORT).show();
             return;
         }
+        if (offlineMode) {
+            sendOfflineReply(txt);
+            return;
+        }
         if (engine == null) {
             Toast.makeText(this, "后台引擎未就绪", Toast.LENGTH_SHORT).show();
             return;
@@ -327,6 +385,88 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         });
     }
 
+    private void sendOfflineReply(String txt) {
+        if (!prefs.offlineInteractions()) {
+            Toast.makeText(this, R.string.offline_comment_disabled, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String localId = OfflineActionQueue.enqueueReply(this, focalId, txt);
+        if (localId == null) {
+            Toast.makeText(this, R.string.offline_queue_full, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Tweet local = new Tweet();
+        local.id = localId;
+        local.text = txt;
+        local.name = getString(R.string.offline_local_pending_name);
+        local.screenName = "";
+        local.createdAt = java.time.Instant.now().toString();
+        items.add(local);
+        adapter.appendItems(Collections.singletonList(local));
+        focal.replyCount = Math.max(0, focal.replyCount + 1);
+        notifyChanged(focal);
+        persistOffline();
+        replyInput.setText("");
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(replyInput.getWindowToken(), 0);
+        Toast.makeText(this, R.string.offline_reply_queued, Toast.LENGTH_SHORT).show();
+        OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
+    }
+
+    private void confirmOfflineDelete() {
+        new AlertDialog.Builder(this, R.style.XfwDialog)
+                .setTitle(R.string.offline_delete_title)
+                .setMessage(R.string.offline_delete_msg)
+                .setPositiveButton(R.string.offline_clean_confirm, (d, w) -> deleteCurrentOffline())
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private void deleteCurrentOffline() {
+        boolean removed = offlineStore.deleteTweet(focalId);
+        if (!removed) {
+            Toast.makeText(this, "未找到这条离线缓存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        OfflineActionQueue.removeForTweets(this, Collections.singletonList(focalId));
+        cleanupOfflineImages();
+        Toast.makeText(this, R.string.offline_delete_done, Toast.LENGTH_SHORT).show();
+        finish();
+    }
+
+    private void cleanupOfflineImages() {
+        OfflineStore.Data data = offlineStore.load();
+        Set<String> keep = new LinkedHashSet<>();
+        // 按剩余缓存实际引用的 URL 保留离线图片，避免误删仍被旧帖子引用的头像。
+        for (Tweet t : data.tweets) collectOfflineMediaUrls(t, keep, true);
+        for (OfflineStore.Detail det : data.details.values()) {
+            if (det == null) continue;
+            if (det.focal != null) collectOfflineMediaUrls(det.focal, keep, true);
+            for (Tweet r : det.replies) collectOfflineMediaUrls(r, keep, true);
+        }
+        ImageLoader.get(this).retainOnlyOffline(keep);
+    }
+
+    private static void collectOfflineMediaUrls(Tweet t, Set<String> out, boolean includeAuthor) {
+        if (t == null) return;
+        if (includeAuthor && t.avatar != null && !t.avatar.isEmpty()) out.add(t.avatar);
+        collectOwnMedia(t, out);
+        if (t.quoted != null) {
+            if (includeAuthor && t.quoted.avatar != null && !t.quoted.avatar.isEmpty()) out.add(t.quoted.avatar);
+            collectOwnMedia(t.quoted, out);
+        }
+    }
+
+    private static void collectOwnMedia(Tweet t, Set<String> out) {
+        if (t == null || t.media == null) return;
+        for (Tweet.Media m : t.media) {
+            if (m == null) continue;
+            if (m.thumb != null && !m.thumb.isEmpty()) out.add(m.thumb);
+            else if (m.url != null && !m.url.isEmpty() && !"video".equalsIgnoreCase(m.type)
+                    && !"gif".equalsIgnoreCase(m.type) && !"animated_gif".equalsIgnoreCase(m.type)) out.add(m.url);
+        }
+    }
+
     // ---------------- TweetAdapter.Listener ----------------
 
     @Override
@@ -334,6 +474,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         if (t.id != null && t.id.equals(focalId)) return;
         Intent i = new Intent(this, TweetDetailActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
+        if (offlineMode) i.putExtra("offline_mode", true);
         startActivity(i);
     }
 
@@ -353,6 +494,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     }
 
     private void toggle(final Tweet t, final String kind, final boolean want) {
+        if (offlineMode) {
+            toggleOffline(t, kind, want);
+            return;
+        }
         applyLocal(t, kind, want);
         notifyChanged(t);
         persist();
@@ -364,6 +509,31 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         if ("like".equals(kind)) engine.like(t.id, want, (ok, err, method) -> revertIfFailed(t, kind, want, ok, err));
         else if ("retweet".equals(kind)) engine.retweet(t.id, want, (ok, err, method) -> revertIfFailed(t, kind, want, ok, err));
         else if ("bookmark".equals(kind)) engine.bookmark(t.id, want, (ok, err, method) -> revertIfFailed(t, kind, want, ok, err));
+    }
+
+    private void toggleOffline(Tweet t, String kind, boolean want) {
+        if (!"like".equals(kind)) {
+            Toast.makeText(this, R.string.offline_only_like_reply, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!prefs.offlineInteractions()) {
+            Toast.makeText(this, R.string.offline_like_disabled, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        applyLocal(t, kind, want);
+        notifyChanged(t);
+        persistOffline();
+        boolean queued = OfflineActionQueue.enqueueLike(this, t.id, want);
+        if (!queued) {
+            applyLocal(t, kind, !want);
+            notifyChanged(t);
+            persistOffline();
+            Toast.makeText(this, R.string.offline_queue_full, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        offlineStore.updateTweetAction(t.id, kind, want);
+        Toast.makeText(this, "已点赞并加入同步队列", Toast.LENGTH_SHORT).show();
+        OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
     }
 
     private void revertIfFailed(Tweet t, String kind, boolean want, boolean ok, String err) {
@@ -402,7 +572,17 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     private void persist() {
         if (items.isEmpty()) return;
+        if (offlineMode) {
+            persistOffline();
+            return;
+        }
+        // 普通详情才写入 FeedStore；离线详情永不触碰主界面缓存。
         store.saveDetail(focalId, focal, new ArrayList<>(items.subList(1, items.size())), bottomCursor);
+    }
+
+    private void persistOffline() {
+        if (items.isEmpty()) return;
+        offlineStore.saveDetail(focalId, focal, new ArrayList<>(items.subList(1, items.size())), true);
     }
 
     @Override
@@ -431,6 +611,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     public void onTranslate(Tweet t) {
+        if (offlineMode) {
+            Toast.makeText(this, "离线缓存模式暂不支持翻译", Toast.LENGTH_SHORT).show();
+            return;
+        }
         translateTweet(t, true);
     }
 
@@ -532,7 +716,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     @Override
     protected void onResume() {
         super.onResume();
-        if (adapter != null) adapter.resumeAutoplay();
+        if (adapter != null && !offlineMode) adapter.resumeAutoplay();
     }
 
     @Override
