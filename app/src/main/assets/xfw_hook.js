@@ -322,39 +322,43 @@
       if (!u || !u.rest_id) return null;
       var legacy = u.legacy || {};
       var core = u.core || {};
+      var bioObj = u.profile_bio || {};
       var avatar = (u.avatar && typeof u.avatar === 'object' ? u.avatar.image_url : '') ||
                    legacy.profile_image_url_https || u.profile_image_url_https || '';
       if (avatar) avatar = String(avatar).replace('_normal.', '_x96.');
-      var banner = String(legacy.profile_banner_url || '');
+      var banner = String(legacy.profile_banner_url || u.profile_banner_url || '');
       if (banner && !/\/\d+x\d+$/.test(banner) && banner.indexOf('profile_banners') >= 0) banner += '/1500x500';
-      if (avatar) avatar = avatar.replace('_x96.', '_x96.');
-      // Some profile responses put a larger avatar in avatar.image_url; keep 96px for list cards.
-      if (avatar) avatar = avatar.replace('_normal.', '_x96.');
+      var entRoot = (legacy.entities && legacy.entities.url && legacy.entities.url.urls) ||
+                    (u.entities && u.entities.url && u.entities.url.urls) ||
+                    (bioObj.entities && bioObj.entities.url && bioObj.entities.url.urls) || [];
       var website = '';
-      try {
-        var ue = legacy.entities && legacy.entities.url && legacy.entities.url.urls;
-        if (ue && ue.length) website = ue[0].expanded_url || ue[0].url || '';
-      } catch (e) {}
-      if (!website) website = legacy.url || '';
+      try { if (entRoot.length) website = entRoot[0].expanded_url || entRoot[0].url || ''; } catch (e) {}
+      if (!website) website = legacy.url || u.url || '';
       var rel = u.relationship_perspectives || {};
       var following = !!(rel.following || legacy.following || u.following);
+      var locObj = u.location;
+      var locText = legacy.location || (locObj && typeof locObj === 'object' ? (locObj.location || '') : (locObj || ''));
+      var bioText = legacy.description || bioObj.description || u.description || '';
       return {
         id: String(u.rest_id),
-        text: String(legacy.description || ''),
-        bio: String(legacy.description || ''),
-        createdAt: core.created_at || legacy.created_at || '',
-        lang: legacy.lang || '',
-        screenName: core.screen_name || legacy.screen_name || '',
-        name: core.name || legacy.name || '',
+        text: String(bioText),
+        bio: String(bioText),
+        createdAt: core.created_at || legacy.created_at || u.created_at || '',
+        lang: legacy.lang || u.lang || '',
+        screenName: core.screen_name || legacy.screen_name || u.screen_name || '',
+        name: core.name || legacy.name || u.name || '',
         avatar: avatar,
         banner: banner,
-        location: String(legacy.location || ''),
-        website: String(website),
-        followersCount: Number(legacy.followers_count != null ? legacy.followers_count : (legacy.normal_followers_count || 0)) || 0,
-        followingCount: Number(legacy.friends_count || 0) || 0,
-        tweetCount: Number(legacy.statuses_count || 0) || 0,
+        location: String(locText || ''),
+        website: String(website || ''),
+        followersCount: Number(legacy.followers_count != null ? legacy.followers_count
+          : (u.followers_count != null ? u.followers_count : (legacy.normal_followers_count || 0))) || 0,
+        followingCount: Number(legacy.friends_count != null ? legacy.friends_count
+          : (u.friends_count != null ? u.friends_count : 0)) || 0,
+        tweetCount: Number(legacy.statuses_count != null ? legacy.statuses_count
+          : (u.statuses_count != null ? u.statuses_count : 0)) || 0,
         following: following,
-        canDm: !!legacy.can_dm,
+        canDm: !!(legacy.can_dm || u.can_dm),
         verified: !!(u.is_blue_verified || legacy.verified || (u.verification && u.verification.verified)),
         media: [],
         quoted: null,
@@ -363,28 +367,45 @@
     } catch (e) { return null; }
   }
 
-  // Extracts the primary user object from UserByScreenName / UserTweets / Viewer responses.
+  // Extracts the primary user object from UserByScreenName / UserTweets / UserOriginalsTimeline / Viewer responses.
   function extractProfile(root) {
     var found = null;
-    function visit(node) {
-      if (found || !node || typeof node !== 'object') return;
+    var seen = [];
+    function isUserNode(node) {
+      if (!node || typeof node !== 'object' || !node.rest_id) return false;
+      var tn = node.__typename ? String(node.__typename) : '';
+      if (tn && tn.indexOf('User') !== 0) return false;
+      var sn = (node.core && node.core.screen_name) || (node.legacy && node.legacy.screen_name) || node.screen_name;
+      return !!sn;
+    }
+    function visit(node, depth) {
+      if (found || !node || typeof node !== 'object' || depth > 14) return;
+      if (seen.length > 4000) return;
       if (Array.isArray(node)) {
-        for (var i = 0; i < node.length; i++) visit(node[i]);
+        for (var i = 0; i < node.length; i++) visit(node[i], depth + 1);
         return;
       }
-      if (node.rest_id && node.legacy && (node.legacy.screen_name || (node.core && node.core.screen_name)) &&
-          (!node.__typename || String(node.__typename).indexOf('User') === 0)) {
-        found = convertUser(node, '');
-        return;
+      if (seen.indexOf(node) >= 0) return;
+      seen.push(node);
+      if (isUserNode(node)) {
+        var dto = convertUser(node, '');
+        if (dto && dto.screenName) { found = dto; return; }
       }
-      var keys = ['data', 'user', 'result', 'user_results', 'viewer', 'profile'];
+      var keys = ['data', 'user', 'result', 'user_results', 'viewer', 'profile', 'users', 'user_results_by_rest_id'];
       for (var k = 0; k < keys.length; k++) {
+        if (!(keys[k] in node)) continue;
         var v = node[keys[k]];
-        if (v && typeof v === 'object') visit(v);
+        if (v && typeof v === 'object') visit(v, depth + 1);
+        if (found) return;
+      }
+      for (var kk in node) {
+        if (keys.indexOf(kk) >= 0) continue;
+        var vv = node[kk];
+        if (vv && typeof vv === 'object') visit(vv, depth + 1);
         if (found) return;
       }
     }
-    visit(root);
+    visit(root, 0);
     return found;
   }
 
@@ -485,7 +506,7 @@
       META.lastHomeAt = Date.now();
     }
     if (rec.op === 'SearchTimeline' && cursors.bottom) META.cursors.searchBottom = cursors.bottom;
-    if (rec.op === 'UserTweets' && cursors.bottom) META.cursors.userBottom = cursors.bottom;
+    if ((rec.op === 'UserTweets' || rec.op === 'UserOriginalsTimeline') && cursors.bottom) META.cursors.userBottom = cursors.bottom;
     var profile = extractProfile(json);
     if (profile && rec.op === 'Viewer') META.selfProfile = profile;
     var payload = { op: rec.op, focalId: rec.focalId || '', rawQuery: rec.rawQuery || '', product: rec.product || '' };
@@ -506,7 +527,7 @@
     var needSend = tweets.length > 0 ||
       rec.op === 'SearchTimeline' || rec.op === 'TweetDetail' ||
       rec.op === 'HomeTimeline' || rec.op === 'HomeLatestTimeline' ||
-      rec.op === 'UserByScreenName' || rec.op === 'UserTweets' ||
+      rec.op === 'UserByScreenName' || rec.op === 'UserTweets' || rec.op === 'UserOriginalsTimeline' ||
       rec.op === 'Viewer' || rec.op === 'CreateFriendship' || rec.op === 'DestroyFriendship' ||
       rec.op === 'FavoriteTweet' || rec.op === 'UnfavoriteTweet' ||
       rec.op === 'CreateRetweet' || rec.op === 'DeleteRetweet' ||
@@ -792,7 +813,10 @@
   }
 
   function doLoadMoreUserTweets(userId, cursor, tag) {
-    var uv = templateVars('UserTweets') || {};
+    var op = META.templates['UserOriginalsTimeline'] ? 'UserOriginalsTimeline'
+      : (META.templates['UserTweets'] ? 'UserTweets'
+      : (getQueryId('UserOriginalsTimeline') ? 'UserOriginalsTimeline' : 'UserTweets'));
+    var uv = templateVars(op) || {};
     fillDefaults(uv, {
       userId: String(userId),
       count: 20,
@@ -804,7 +828,14 @@
     uv.userId = String(userId);
     if (cursor) uv.cursor = String(cursor);
     else { try { delete uv.cursor; } catch (e) {} }
-    return doRead('UserTweets', uv, { append: !!cursor, tag: tag || '' });
+    return doRead(op, uv, { append: !!cursor, tag: tag || '' });
+  }
+
+  function doUserByScreenName(screenName, tag) {
+    var uv = templateVars('UserByScreenName') || {};
+    fillDefaults(uv, { screen_name: String(screenName), withGrokTranslatedBio: true });
+    uv.screen_name = String(screenName);
+    return doRead('UserByScreenName', uv, { append: false, tag: tag || '' });
   }
 
   // Clicks the profile page's own Follow/Following button so X's React app performs the
@@ -958,6 +989,8 @@
         finish(doLoadMore(String(args.op || ''), txId), false);
       } else if (method === 'userTweets') {
         finish(doLoadMoreUserTweets(args.userId, args.cursor, args.tag || txId), false);
+      } else if (method === 'profile') {
+        finish(doUserByScreenName(args.screenName, args.tag || txId), false);
       } else if (method === 'follow') {
         finish(doFollowPage(String(args.userId || ''), !!args.want), false);
       } else {

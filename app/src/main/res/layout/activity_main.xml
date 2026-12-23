@@ -33,7 +33,7 @@
                 android:layout_gravity="start|center_vertical"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
+                android:paddingStart="18dp"
                 android:paddingEnd="8dp">
 
                 <ImageView
@@ -75,32 +75,28 @@
                 android:layout_gravity="end|center_vertical"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingEnd="6dp">
+                android:paddingEnd="12dp">
 
                 <ImageView
                     android:id="@+id/btnCompose"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_icon_round"
                     android:padding="9dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:src="@drawable/ic_compose"
                     android:contentDescription="发帖" />
 
                 <ImageView
                     android:id="@+id/btnSettings"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_icon_round"
                     android:padding="9dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:src="@drawable/ic_settings"
                     android:contentDescription="设置" />
             </LinearLayout>
         </FrameLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/xfw_border" />
 
         <!-- 页面容器 -->
         <FrameLayout
@@ -190,14 +186,14 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
                     android:paddingTop="8dp"
                     android:paddingBottom="8dp">
 
                     <LinearLayout
                         android:layout_width="0dp"
-                        android:layout_height="40dp"
+                        android:layout_height="42dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_pill_input"
                         android:gravity="center_vertical"
@@ -276,30 +272,37 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
-                    android:paddingBottom="8dp"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="12dp"
                     android:scrollbars="none"
                     android:visibility="gone" />
             </LinearLayout>
         </FrameLayout>
 
-        <!-- 底部导航 -->
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/xfw_border" />
-
+        <!-- 底部导航：圆角悬浮栏，仍占布局位置不遮挡内容 -->
         <LinearLayout
             android:id="@+id/bottomNav"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:background="@color/xfw_bg"
-            android:orientation="horizontal">
+            android:layout_height="58dp"
+            android:layout_marginStart="14dp"
+            android:layout_marginEnd="14dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_nav_bar"
+            android:clipToOutline="true"
+            android:elevation="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="4dp">
 
             <FrameLayout
                 android:id="@+id/navHome"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_nav_unselected"
                 android:clickable="true"
                 android:focusable="true">
 
@@ -324,7 +327,10 @@
                 android:id="@+id/navSearch"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_nav_unselected"
                 android:clickable="true"
                 android:focusable="true">
 
@@ -350,7 +356,10 @@
                 android:id="@+id/navNotifications"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_nav_unselected"
                 android:clickable="true"
                 android:focusable="true">
 
@@ -376,7 +385,10 @@
                 android:id="@+id/navMessages"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_nav_unselected"
                 android:clickable="true"
                 android:focusable="true">
 
@@ -402,7 +414,10 @@
                 android:id="@+id/navProfile"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_nav_unselected"
                 android:clickable="true"
                 android:focusable="true">
 
@@ -530,7 +545,7 @@
             android:layout_gravity="top|end"
             android:layout_marginTop="10dp"
             android:layout_marginEnd="10dp"
-            android:background="@drawable/bg_circle_translucent"
+            android:background="@drawable/bg_icon_round"
             android:padding="9dp"
             android:src="@drawable/ic_settings"
             android:contentDescription="设置"

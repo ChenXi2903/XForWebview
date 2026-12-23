@@ -63,6 +63,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat swModeWeb, swProbeOnStart, swAutoClash, swTabGuard, swAutoTranslate, swOfflineCache;
     private EditText etClashPkg, etUa;
     private TextView tvProbeResult, tvAdvancedSummary, tvOfflineSummary;
+    private TextView tvUpdateStatus, tvUpdateDetail, btnCheckUpdate, btnUpdate;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -82,6 +83,10 @@ public class SettingsActivity extends AppCompatActivity {
         tvProbeResult = findViewById(R.id.tvProbeResult);
         tvAdvancedSummary = findViewById(R.id.tvAdvancedSummary);
         tvOfflineSummary = findViewById(R.id.tvOfflineSummary);
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
+        tvUpdateDetail = findViewById(R.id.tvUpdateDetail);
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
+        btnUpdate = findViewById(R.id.btnUpdate);
 
         // Load current values
         swModeWeb.setChecked(prefs.isWebMode());
@@ -107,13 +112,18 @@ public class SettingsActivity extends AppCompatActivity {
 
         findViewById(R.id.btnSettingsBack).setOnClickListener(v -> finish());
 
+        btnCheckUpdate.setOnClickListener(v -> checkUpdate());
+        btnUpdate.setOnClickListener(v -> startUpdateDownload());
+
         findViewById(R.id.btnProbeNow).setOnClickListener(v -> probeNow());
         findViewById(R.id.btnPickApp).setOnClickListener(v -> showAppPicker());
         findViewById(R.id.btnOpenClash).setOnClickListener(v -> {
             String pkg = etClashPkg.getText().toString().trim();
             prefs.setClashPkg(pkg);
             boolean ok = ClashLauncher.launch(this, pkg);
-            Toast.makeText(this, ok ? R.string.clash_opening : R.string.clash_not_found, Toast.LENGTH_SHORT).show();
+            boolean isDefaultClash = pkg.isEmpty() || Prefs.DEFAULT_CLASH_PKG.equals(pkg);
+            int openingRes = isDefaultClash ? R.string.clash_opening : R.string.vpn_opening;
+            Toast.makeText(this, ok ? openingRes : R.string.clash_not_found, Toast.LENGTH_SHORT).show();
         });
 
         findViewById(R.id.btnClearCache).setOnClickListener(v -> confirm(R.string.settings_clear_cache, () -> {
@@ -150,6 +160,122 @@ public class SettingsActivity extends AppCompatActivity {
             swOfflineCache.setChecked(prefs.offlineCacheEnabled());
         }
         updateOfflineSummary();
+        refreshUpdateUi();
+        if (UpdateManager.isDownloading()) main.postDelayed(updateDownloadTicker, 500);
+    }
+
+    private final Runnable updateDownloadTicker = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            refreshUpdateUi();
+            if (UpdateManager.isDownloading()) main.postDelayed(this, 500);
+        }
+    };
+
+    private void refreshUpdateUi() {
+        if (tvUpdateStatus == null) return;
+        if (UpdateManager.isDownloading()) {
+            String v = UpdateManager.getLastDownloadVersion();
+            int pct = UpdateManager.getLastDownloadPct();
+            tvUpdateStatus.setText("正在下载更新" + (v.isEmpty() ? "" : " v" + v) + " · " + pct + "%");
+            tvUpdateDetail.setVisibility(View.GONE);
+            btnCheckUpdate.setEnabled(false);
+            btnUpdate.setEnabled(false);
+            btnUpdate.setAlpha(0.4f);
+            btnUpdate.setText("下载中…");
+            return;
+        }
+        btnCheckUpdate.setEnabled(true);
+        UpdateManager.Info info = UpdateManager.getLastInfo();
+        boolean has = UpdateManager.isLastHasUpdate();
+        File apk = UpdateManager.apkFile(this);
+        boolean downloaded = apk.exists() && apk.length() > 0;
+        if (has && info != null) {
+            tvUpdateStatus.setText("发现新版本：" + info.versionName);
+            if (info.notes != null && !info.notes.trim().isEmpty()) {
+                tvUpdateDetail.setVisibility(View.VISIBLE);
+                tvUpdateDetail.setText(info.notes.trim());
+            } else {
+                tvUpdateDetail.setVisibility(View.GONE);
+            }
+            btnUpdate.setText("更新");
+            btnUpdate.setEnabled(true);
+            btnUpdate.setAlpha(1f);
+        } else if (downloaded) {
+            String dv = UpdateManager.downloadedVersion(this);
+            tvUpdateStatus.setText("安装包已下载" + (dv.isEmpty() ? "" : "（v" + dv + "）") + "，点击更新可安装");
+            tvUpdateDetail.setVisibility(View.GONE);
+            btnUpdate.setText("安装更新");
+            btnUpdate.setEnabled(true);
+            btnUpdate.setAlpha(1f);
+        } else {
+            if (info != null) {
+                tvUpdateStatus.setText("当前已是最新版本");
+            } else {
+                tvUpdateStatus.setText("尚未检查更新");
+            }
+            tvUpdateDetail.setVisibility(View.GONE);
+            btnUpdate.setText("更新");
+            btnUpdate.setEnabled(false);
+            btnUpdate.setAlpha(0.4f);
+        }
+    }
+
+    private void checkUpdate() {
+        if (UpdateManager.isDownloading()) {
+            Toast.makeText(this, "正在下载更新，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        tvUpdateStatus.setText("正在检查更新…");
+        btnCheckUpdate.setEnabled(false);
+        btnUpdate.setEnabled(false);
+        btnUpdate.setAlpha(0.4f);
+        UpdateManager.check(this, (info, hasUpdate, error) -> {
+            if (isFinishing() || isDestroyed()) return;
+            btnCheckUpdate.setEnabled(true);
+            if (error != null) {
+                Toast.makeText(this, "检查更新失败：" + error, Toast.LENGTH_SHORT).show();
+                refreshUpdateUi();
+                tvUpdateStatus.setText("检查更新失败，请检查网络后重试");
+                btnUpdate.setEnabled(false);
+                btnUpdate.setAlpha(0.4f);
+                return;
+            }
+            if (hasUpdate) {
+                Toast.makeText(this, getString(R.string.update_available_prefix) + info.versionName,
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, R.string.update_latest_toast, Toast.LENGTH_SHORT).show();
+            }
+            refreshUpdateUi();
+        });
+    }
+
+    private void startUpdateDownload() {
+        if (UpdateManager.isDownloading()) {
+            Toast.makeText(this, "正在下载更新，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        UpdateManager.Info info = UpdateManager.getLastInfo();
+        boolean has = UpdateManager.isLastHasUpdate();
+        File apk = UpdateManager.apkFile(this);
+        String downloadedVersion = UpdateManager.downloadedVersion(this);
+        if (apk.exists() && apk.length() > 0
+                && (!has || (info != null && info.versionName.equals(downloadedVersion)))) {
+            Intent i = new Intent(this, UpdateInstallActivity.class);
+            i.putExtra(UpdateInstallActivity.EXTRA_APK_PATH, apk.getAbsolutePath());
+            i.putExtra(UpdateInstallActivity.EXTRA_VERSION, downloadedVersion);
+            startActivity(i);
+            return;
+        }
+        if (!has || info == null || info.downloadUrl == null || info.downloadUrl.trim().isEmpty()) {
+            checkUpdate();
+            return;
+        }
+        UpdateManager.setDownloading(true, info.versionName, 0);
+        UpdateDownloadService.start(this, info.downloadUrl, info.versionName, info.sha256);
+        Toast.makeText(this, "开始下载更新 v" + info.versionName, Toast.LENGTH_SHORT).show();
+        main.post(updateDownloadTicker);
     }
 
     private void updateOfflineSummary() {
@@ -598,6 +724,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        main.removeCallbacks(updateDownloadTicker);
         super.onPause();
         // Persist text fields when leaving settings.
         prefs.setClashPkg(etClashPkg.getText().toString());

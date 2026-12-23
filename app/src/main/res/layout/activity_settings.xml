@@ -525,6 +525,77 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
+            <!-- 应用更新 -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:text="@string/settings_update_section"
+                android:textColor="@color/xfw_blue"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:id="@+id/tvUpdateStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingExtra="2dp"
+                    android:text="尚未检查更新"
+                    android:textColor="@color/xfw_text"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/tvUpdateDetail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text=""
+                    android:textColor="@color/xfw_text_dim"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnCheckUpdate"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_input"
+                        android:gravity="center"
+                        android:text="@string/settings_check_update"
+                        android:textColor="@color/xfw_text"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:id="@+id/btnUpdate"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_blue"
+                        android:gravity="center"
+                        android:text="@string/settings_update_button"
+                        android:textColor="@color/xfw_white"
+                        android:textSize="14sp"
+                        android:enabled="false"
+                        android:alpha="0.4" />
+                </LinearLayout>
+            </LinearLayout>
+
             <!-- 关于 -->
             <TextView
                 android:layout_width="wrap_content"

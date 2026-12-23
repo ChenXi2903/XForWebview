@@ -79,6 +79,8 @@ public class ProfileActivity extends AppCompatActivity
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable timeoutRunnable;
     private Runnable moreTimeoutRunnable;
+    private Runnable profileFallbackRunnable;
+    private int profileFallbackTries = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -170,6 +172,7 @@ public class ProfileActivity extends AppCompatActivity
         tweets.clear();
         tweetAdapter.setItems(new ArrayList<>());
         firstDataShown = false;
+        profileFallbackTries = 0;
         headerAdapter.notifyItemChanged(0);
         if (engine.isLoaded()) engine.reloadCurrent();
         else engine.loadUrl("https://x.com/" + screenName);
@@ -188,6 +191,7 @@ public class ProfileActivity extends AppCompatActivity
         tweets.clear();
         tweetAdapter.setItems(new ArrayList<>());
         firstDataShown = false;
+        profileFallbackTries = 0;
         headerAdapter.notifyItemChanged(0);
         if (engine.isHookReady()) engine.reloadCurrent();
         else engine.loadUrl("https://x.com/" + screenName);
@@ -232,9 +236,18 @@ public class ProfileActivity extends AppCompatActivity
         if (firstDataShown) stateBox.setVisibility(View.GONE);
     }
 
-    private void applyProfile(Tweet p, boolean fromRefresh) {
-        if (p == null || p.screenName == null || p.screenName.isEmpty()) return;
-        if (!screenName.isEmpty() && !p.screenName.equalsIgnoreCase(screenName)) return;
+    private void applyProfile(Tweet p, boolean fromRefresh, boolean trusted) {
+        if (p == null || p.screenName == null || p.screenName.isEmpty()) {
+            LogBus.add("profile: apply skipped (empty screenName)");
+            return;
+        }
+        if (!screenName.isEmpty() && !p.screenName.equalsIgnoreCase(screenName)) {
+            if (!trusted) {
+                LogBus.add("profile: apply skipped mismatch want=@" + screenName + " got=@" + p.screenName);
+                return;
+            }
+            screenName = p.screenName;
+        }
         if (profile == null) profile = new Tweet();
         boolean wasFollowing = profile.following;
         Tweet merged = p;
@@ -243,6 +256,9 @@ public class ProfileActivity extends AppCompatActivity
         profile = merged;
         firstDataShown = true;
         screenName = profile.screenName;
+        LogBus.add("profile: applied @" + profile.screenName + " name=" + profile.name
+                + " followers=" + profile.followersCount + " tweets=" + profile.tweetCount
+                + " avatar=" + !profile.avatar.isEmpty() + " following=" + profile.following);
         tvTitle.setText(!profile.name.isEmpty() ? profile.name : "@" + profile.screenName);
         String counts = profile.tweetCount > 0 ? (XFormat.count(profile.tweetCount) + " 帖子") : "";
         tvSubtitle.setText(counts.isEmpty() ? ("@" + profile.screenName) : (counts + " · @" + profile.screenName));
@@ -266,7 +282,31 @@ public class ProfileActivity extends AppCompatActivity
         if (url != null && (url.contains("/i/flow/login") || url.contains("/login"))) {
             cancelTimeout();
             showError("X 要求重新登录，请返回主页完成登录后再进入个人主页。");
+            return;
         }
+        if (!firstDataShown) scheduleNativeProfileFetch(1200);
+    }
+
+    private void scheduleNativeProfileFetch(long delayMs) {
+        if (profileFallbackRunnable != null) main.removeCallbacks(profileFallbackRunnable);
+        profileFallbackRunnable = () -> {
+            if (firstDataShown || engine == null || !engine.isHookReady() || screenName.isEmpty()) return;
+            if (profileFallbackTries >= 3) return;
+            profileFallbackTries++;
+            LogBus.add("profile: native UserByScreenName fallback #" + profileFallbackTries + " @" + screenName);
+            engine.fetchUserByScreenName(screenName, (ok, error, method) -> {
+                LogBus.add("profile: native fetch result ok=" + ok + " err=" + (error == null ? "" : error));
+                if (!ok && !firstDataShown && profileFallbackTries < 3) {
+                    main.postDelayed(() -> scheduleNativeProfileFetch(0), 1800);
+                }
+            });
+            if (!firstDataShown && profileFallbackTries < 3) {
+                main.postDelayed(() -> {
+                    if (!firstDataShown && profileFallbackTries == 1) scheduleNativeProfileFetch(0);
+                }, 2200);
+            }
+        };
+        main.postDelayed(profileFallbackRunnable, delayMs);
     }
 
     @Override
@@ -276,9 +316,24 @@ public class ProfileActivity extends AppCompatActivity
             JSONObject pj = payload.optJSONObject("profile");
             if (pj != null) {
                 Tweet p = Tweet.fromJson(pj);
+                boolean trusted = "UserByScreenName".equals(op);
+                LogBus.add("profile: gql op=" + op + " profile sn=@" + p.screenName
+                        + " isUser=" + p.isUser + " hasTweets=" + (payload.optJSONArray("tweets") != null));
                 if (p.isUser && p.screenName != null && !p.screenName.isEmpty()) {
-                    applyProfile(p, false);
+                    applyProfile(p, false, trusted);
                     if ("Viewer".equals(op)) prefs.setSelfScreenName(p.screenName);
+                }
+            } else if ("UserByScreenName".equals(op)) {
+                LogBus.add("profile: gql UserByScreenName without profile field");
+                JSONArray us = payload.optJSONArray("users");
+                if (us != null && us.length() > 0) {
+                    for (int i = 0; i < us.length(); i++) {
+                        Tweet p = Tweet.fromJson(us.optJSONObject(i));
+                        if (!p.screenName.isEmpty() && p.screenName.equalsIgnoreCase(screenName)) {
+                            applyProfile(p, false, true);
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -292,7 +347,7 @@ public class ProfileActivity extends AppCompatActivity
                 }
             }
 
-            if ("UserTweets".equals(op)) {
+            if ("UserTweets".equals(op) || "UserOriginalsTimeline".equals(op)) {
                 String tag = payload.optString("reqTag", "");
                 boolean append = payload.optBoolean("append", false);
                 if (append) {
@@ -318,7 +373,7 @@ public class ProfileActivity extends AppCompatActivity
                     cancelTimeout();
                     autoTranslateVisible();
                 }
-                LogBus.add("profile: UserTweets count=" + (payload.optJSONArray("tweets") == null ? 0 : payload.optJSONArray("tweets").length())
+                LogBus.add("profile: timeline op=" + op + " count=" + (payload.optJSONArray("tweets") == null ? 0 : payload.optJSONArray("tweets").length())
                         + " append=" + append + " bottom=" + !bottomCursor.isEmpty());
             }
         } catch (Throwable t) {
@@ -653,6 +708,7 @@ public class ProfileActivity extends AppCompatActivity
     protected void onDestroy() {
         cancelTimeout();
         if (moreTimeoutRunnable != null) main.removeCallbacks(moreTimeoutRunnable);
+        if (profileFallbackRunnable != null) main.removeCallbacks(profileFallbackRunnable);
         if (tweetAdapter != null) tweetAdapter.pauseAutoplay();
         if (engine != null) engine.destroy();
         super.onDestroy();

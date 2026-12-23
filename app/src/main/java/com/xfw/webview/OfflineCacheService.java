@@ -8,16 +8,22 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 
 import androidx.annotation.Nullable;
-import androidx.core.app.NotificationCompat;
+
+import java.lang.reflect.Method;
 
 /** Foreground service that keeps an in-progress offline cache build alive after leaving the UI. */
 public class OfflineCacheService extends Service implements OfflineCacheManager.Listener {
 
-    private static final String CHANNEL_ID = "xfw_offline_cache";
+    // v2: a fresh channel id so an older IMPORTANCE_LOW channel cannot keep the
+    // progress/live-update notification downgraded on upgraded installs.
+    private static final String CHANNEL_ID = "xfw_offline_cache_live_v2";
+    private static final String LEGACY_CHANNEL_ID = "xfw_offline_cache";
     private static final int NOTIF_ID = 4201;
     private static final String ACTION_STOP = "com.xfw.webview.action.STOP_OFFLINE_CACHE";
 
@@ -76,33 +82,81 @@ public class OfflineCacheService extends Service implements OfflineCacheManager.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
-        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "离线缓存", NotificationManager.IMPORTANCE_LOW);
-        ch.setDescription("XFW 离线缓存后台任务");
+        // IMPORTANCE_HIGH + ongoing + CATEGORY_PROGRESS is what lets Android 15+
+        // (and OEM live-update / dynamic-island implementations) promote this
+        // foreground-service progress notification. Sound/vibration stay off so
+        // frequent progress updates do not keep alerting the user.
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "离线缓存进度", NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("XFW 离线缓存后台进度（实时更新/焦点通知）");
         ch.setShowBadge(false);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        ch.enableLights(false);
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ch);
+        try { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID); } catch (Throwable ignored) {}
     }
 
     private Notification buildNotification(String text) {
         Intent open = new Intent(this, OfflineCacheActivity.class);
-        open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Intent stop = new Intent(this, OfflineCacheService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, 1, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String body = text == null || text.isEmpty() ? "正在后台缓存离线内容…" : text;
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
+        int pct = manager == null ? 0 : Math.max(0, Math.min(100, manager.getLastProgressPct()));
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_refresh)
                 .setContentTitle("XFW 离线缓存")
                 .setContentText(body)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setStyle(new Notification.BigTextStyle().bigText(body).setSummaryText(pct + "%"))
                 .setContentIntent(pi)
                 .setOngoing(true)
+                .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .addAction(R.drawable.ic_pause, "停止缓存", stopPi)
-                .build();
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setColor(0xFF1D9BF0)
+                .setProgress(100, pct, false)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_pause), "停止缓存", stopPi).build());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        try {
+            // Framework key read by Android's promoted-ongoing / Live Updates pipeline.
+            // (Notification.Builder#setRequestPromotedOngoing only exists from API 36.1.)
+            Bundle promoted = new Bundle();
+            promoted.putBoolean("android.requestPromotedOngoing", true);
+            b.addExtras(promoted);
+        } catch (Throwable ignored) {}
+        applyLiveUpdateFlags(b, pct);
+        return b.build();
+    }
+
+    /** Android 15 (API 35) live-updates promotion, invoked reflectively so compileSdk 34 still builds. */
+    private void applyLiveUpdateFlags(Notification.Builder b, int pct) {
+        try {
+            Method m = findMethod(b.getClass(), "setRequestPromotedOngoing", 1);
+            if (m != null) m.invoke(b, true);
+        } catch (Throwable ignored) {}
+        try {
+            Method m = findMethod(b.getClass(), "setShortCriticalText", 1);
+            if (m != null) m.invoke(b, pct + "%");
+        } catch (Throwable ignored) {}
+    }
+
+    private static Method findMethod(Class<?> cls, String name, int paramCount) {
+        try {
+            for (Method m : cls.getMethods()) {
+                if (m.getName().equals(name) && m.getParameterCount() == paramCount) return m;
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private void updateNotification() {

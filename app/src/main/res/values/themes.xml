@@ -13,6 +13,17 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <style name="Theme.XFW.Translucent" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="colorAccent">@color/xfw_blue</item>
+        <item name="android:textColorPrimary">@color/xfw_text</item>
+        <item name="android:textColorSecondary">@color/xfw_text_dim</item>
+    </style>
+
     <style name="XfwDialog" parent="Theme.AppCompat.Dialog.Alert">
         <item name="android:windowBackground">@color/xfw_surface</item>
         <item name="colorAccent">@color/xfw_blue</item>

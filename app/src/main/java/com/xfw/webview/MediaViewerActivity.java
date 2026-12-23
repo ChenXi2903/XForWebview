@@ -24,6 +24,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.annotation.OptIn;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -35,6 +36,7 @@ import com.xfw.webview.data.Tweet;
 import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.ui.ZoomImageView;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.OfflineVideoStore;
 
 import org.json.JSONObject;
 
@@ -452,7 +454,7 @@ public class MediaViewerActivity extends AppCompatActivity {
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         exo = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, http)))
                 .setLoadControl(load)
                 .build();
         playerView.setPlayer(exo);
@@ -464,9 +466,10 @@ public class MediaViewerActivity extends AppCompatActivity {
         return "gif".equalsIgnoreCase(m.type) || "animated_gif".equalsIgnoreCase(m.type);
     }
 
-    private static List<Tweet.Media.Variant> resolveVariants(Tweet.Media m) {
+    private List<Tweet.Media.Variant> resolveVariants(Tweet.Media m) {
         List<Tweet.Media.Variant> out = new ArrayList<>();
         if (m == null) return out;
+        Tweet.Media.Variant local = null;
         if (m.variants != null) {
             for (Tweet.Media.Variant v : m.variants) {
                 if (v != null && v.url != null && !v.url.isEmpty()) out.add(v);
@@ -477,6 +480,27 @@ public class MediaViewerActivity extends AppCompatActivity {
             v.url = m.videoUrl;
             v.label = isGifMedia(m) ? "GIF" : "默认";
             out.add(v);
+        }
+        // Prefer an offline-cached full video file over remote variants so playback works without network.
+        for (Tweet.Media.Variant v : out) {
+            if (OfflineVideoStore.hasCached(this, v.url)) {
+                local = new Tweet.Media.Variant();
+                local.url = Uri.fromFile(OfflineVideoStore.fileForUrl(this, v.url)).toString();
+                local.label = (v.label == null || v.label.isEmpty() ? "默认" : v.label) + "（离线）";
+                local.bitrate = v.bitrate;
+                break;
+            }
+        }
+        if (local == null && m.videoUrl != null && !m.videoUrl.isEmpty()
+                && OfflineVideoStore.hasCached(this, m.videoUrl)) {
+            local = new Tweet.Media.Variant();
+            local.url = Uri.fromFile(OfflineVideoStore.fileForUrl(this, m.videoUrl)).toString();
+            local.label = (isGifMedia(m) ? "GIF" : "默认") + "（离线）";
+        }
+        if (local != null) {
+            final String localUrl = local.url;
+            out.removeIf(v -> localUrl.equals(v.url));
+            out.add(0, local);
         }
         return out;
     }

@@ -143,6 +143,15 @@ public class Prefs {
         return defaultUa(c);
     }
 
+    /** Thread-safe UA lookup for background downloaders (WebSettings may require the main thread). */
+    public static String safeUa(Context c) {
+        try {
+            String ua = new Prefs(c).userAgent(c);
+            if (ua != null && !ua.trim().isEmpty()) return ua.trim();
+        } catch (Throwable ignored) {}
+        return "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+    }
+
     /** Builds a normal mobile Chrome UA from the actual WebView engine version (strips the "; wv" WebView marker). */
     public static String defaultUa(Context c) {
         String ua;

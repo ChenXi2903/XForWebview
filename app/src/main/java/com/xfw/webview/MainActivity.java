@@ -26,6 +26,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.os.Message;
+import android.os.SystemClock;
 import android.net.http.SslError;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -141,6 +142,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     // Bottom nav
     private final ImageView[] navIcons = new ImageView[5];
     private final View[] navDots = new View[5];
+    private final View[] navItems = new View[5];
 
     // State
     private int currentTab = TAB_HOME;
@@ -158,6 +160,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private boolean feedFromCache = false;
     private boolean probeRunning = false;
     private AlertDialog probeDialog;
+    private long lastBackPressAt = 0L;
     private Runnable homeTimeoutRunnable;
     private int lastForceRefreshToken;
     private String lastOverlayLoggedUrl = "";
@@ -289,6 +292,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void setupBottomNav() {
+        navItems[0] = findViewById(R.id.navHome);
+        navItems[1] = findViewById(R.id.navSearch);
+        navItems[2] = findViewById(R.id.navNotifications);
+        navItems[3] = findViewById(R.id.navMessages);
+        navItems[4] = findViewById(R.id.navProfile);
         navIcons[0] = findViewById(R.id.iconNavHome);
         navIcons[1] = findViewById(R.id.iconNavSearch);
         navIcons[2] = findViewById(R.id.iconNavNotifications);
@@ -300,11 +308,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         navDots[3] = findViewById(R.id.dotNavMessages);
         navDots[4] = findViewById(R.id.dotNavProfile);
 
-        findViewById(R.id.navHome).setOnClickListener(v -> selectTab(TAB_HOME));
-        findViewById(R.id.navSearch).setOnClickListener(v -> selectTab(TAB_SEARCH));
-        findViewById(R.id.navNotifications).setOnClickListener(v -> selectTab(TAB_NOTIF));
-        findViewById(R.id.navMessages).setOnClickListener(v -> selectTab(TAB_MSG));
-        findViewById(R.id.navProfile).setOnClickListener(v -> selectTab(TAB_PROFILE));
+        navItems[0].setOnClickListener(v -> selectTab(TAB_HOME));
+        navItems[1].setOnClickListener(v -> selectTab(TAB_SEARCH));
+        navItems[2].setOnClickListener(v -> selectTab(TAB_NOTIF));
+        navItems[3].setOnClickListener(v -> selectTab(TAB_MSG));
+        navItems[4].setOnClickListener(v -> selectTab(TAB_PROFILE));
     }
 
     private void setupFeed() {
@@ -1653,6 +1661,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         int sel = 0xFFFFFFFF;
         int dim = 0xFF71767B;
         for (int i = 0; i < 5; i++) {
+            if (navItems[i] != null) {
+                navItems[i].setBackgroundResource(i == selected
+                        ? R.drawable.bg_nav_selected : R.drawable.bg_nav_unselected);
+            }
             navIcons[i].setColorFilter(i == selected ? sel : dim);
             navDots[i].setVisibility(i == selected ? View.VISIBLE : View.INVISIBLE);
         }
@@ -1744,18 +1756,29 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     public void onBackPressed() {
         if (overlayMode == OVERLAY_WEB_TAB) {
             // 从通知/消息/个人页返回时，回到进入网页标签前的原生标签（主页或搜索）
+            lastBackPressAt = 0L;
             selectTab(lastNativeTab == TAB_SEARCH ? TAB_SEARCH : TAB_HOME);
             return;
         }
         if (overlayMode == OVERLAY_WEB_MODE) {
+            lastBackPressAt = 0L;
             finish();
             return;
         }
         if (overlayMode == OVERLAY_NONE && currentTab != TAB_HOME) {
+            lastBackPressAt = 0L;
             selectTab(TAB_HOME);
             return;
         }
-        super.onBackPressed();
+        // 主界面二级返回：第一次提示，2 秒内再按一次才真正退出。
+        long now = SystemClock.uptimeMillis();
+        if (now - lastBackPressAt <= 2000L) {
+            lastBackPressAt = 0L;
+            super.onBackPressed();
+        } else {
+            lastBackPressAt = now;
+            toast(R.string.double_back_exit);
+        }
     }
 
     // ---------------- Search ----------------
@@ -2398,14 +2421,28 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 .setTitle(R.string.probe_failed_title)
                 .setMessage(R.string.probe_failed_msg)
                 .setPositiveButton(R.string.probe_retry, (d, w) -> runProbe(true))
-                .setNeutralButton(R.string.probe_open_clash, (d, w) -> launchClashManually())
+                .setNeutralButton(openProxyLabelRes(), (d, w) -> launchClashManually())
                 .setNegativeButton(R.string.probe_ignore, null)
                 .show();
     }
 
+    private boolean isDefaultClashSelected() {
+        String pkg = prefs.clashPkg();
+        pkg = pkg == null ? "" : pkg.trim();
+        return pkg.isEmpty() || Prefs.DEFAULT_CLASH_PKG.equals(pkg);
+    }
+
+    private int openProxyLabelRes() {
+        return isDefaultClashSelected() ? R.string.probe_open_clash : R.string.probe_open_vpn;
+    }
+
+    private int openingProxyToastRes() {
+        return isDefaultClashSelected() ? R.string.clash_opening : R.string.vpn_opening;
+    }
+
     private void launchClashManually() {
         boolean ok = ClashLauncher.launch(this, prefs.clashPkg());
-        toast(ok ? R.string.clash_opening : R.string.clash_not_found);
+        toast(ok ? openingProxyToastRes() : R.string.clash_not_found);
     }
 
     private void toast(String s) {

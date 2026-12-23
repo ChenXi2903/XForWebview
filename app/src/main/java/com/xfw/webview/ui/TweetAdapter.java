@@ -27,6 +27,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -37,9 +38,11 @@ import com.xfw.webview.R;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.OfflineVideoStore;
 import com.xfw.webview.util.TranslationService;
 import com.xfw.webview.util.XFormat;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -189,16 +192,38 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         stopAutoplay(false);
         cancelDwell();
         items.clear();
-        if (data != null) items.addAll(data);
+        if (data != null) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (Tweet t : data) {
+                if (t == null) continue;
+                String id = t.id == null ? "" : t.id.trim();
+                if (!id.isEmpty() && !seen.add(id)) continue;
+                items.add(t);
+            }
+        }
         notifyDataSetChanged();
         scheduleEvaluate(350);
     }
 
     public void appendItems(List<Tweet> data) {
         if (data == null || data.isEmpty()) return;
+        // Final safety net: never let a duplicate tweet id reach the RecyclerView,
+        // even if a caller forgets to de-duplicate overlapping timeline pages.
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Tweet t : items) {
+            if (t != null && t.id != null) seen.add(t.id.trim());
+        }
+        List<Tweet> added = new ArrayList<>();
+        for (Tweet t : data) {
+            if (t == null) continue;
+            String id = t.id == null ? "" : t.id.trim();
+            if (!id.isEmpty() && !seen.add(id)) continue;
+            added.add(t);
+        }
+        if (added.isEmpty()) return;
         int start = items.size();
-        items.addAll(data);
-        notifyItemRangeInserted(start, data.size());
+        items.addAll(added);
+        notifyItemRangeInserted(start, added.size());
         scheduleEvaluate(350);
     }
 
@@ -837,7 +862,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         autoPlayer = new ExoPlayer.Builder(ctx)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(ctx, http)))
                 .setLoadControl(load)
                 .build();
         autoPlayer.setVolume(0f);
@@ -853,6 +878,11 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         ensureAutoPlayer();
         if (autoPlayer == null) return;
         List<String> urls = resolveAutoUrls(slot.media);
+        File cached = OfflineVideoStore.findCached(holder.itemView.getContext(), slot.media);
+        if (cached != null) {
+            urls.clear();
+            urls.add(Uri.fromFile(cached).toString());
+        }
         if (urls.isEmpty()) return;
         autoHolder = holder;
         autoSlot = slot;

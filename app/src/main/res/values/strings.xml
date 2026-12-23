@@ -43,12 +43,15 @@
     <string name="probe_failed_msg">X 官方服务器当前无法连通。\n请检查网络或代理后再试。</string>
     <string name="probe_retry">重试</string>
     <string name="probe_open_clash">打开 Clash</string>
+    <string name="probe_open_vpn">打开梯子</string>
     <string name="probe_ignore">忽略</string>
     <string name="probe_ok">X 连通性正常</string>
     <string name="probe_fail">X 无法连通</string>
     <string name="probe_testing">正在检测 X 连通性…</string>
-    <string name="clash_opening">正在打开 Clash…</string>
+    <string name="clash_opening">正在打开 Clash</string>
+    <string name="vpn_opening">正在打开梯子</string>
     <string name="clash_not_found">未找到该应用，可在设置中修改包名或选择其他应用</string>
+    <string name="double_back_exit">请再滑一次退出</string>
     <string name="clash_auto_triggered">X 无法连通，已尝试自动打开 Clash</string>
 
     <string name="action_failed">操作失败：%1$s</string>
@@ -153,9 +156,15 @@
     <string name="offline_delete_title">删除离线缓存</string>
     <string name="offline_delete_msg">将删除这条帖子在本地的离线缓存及其评论，不会影响 X 上的原帖。确定删除吗？</string>
     <string name="offline_delete_done">已删除该条离线缓存</string>
-    <string name="offline_clear_msg">将清空全部离线帖子、评论、离线图片和待同步的离线操作。确定继续吗？</string>
+    <string name="offline_clear_msg">将清空全部离线帖子、评论、离线图片、离线视频和待同步的离线操作。确定继续吗？</string>
     <string name="offline_more_delete">删除这条缓存</string>
     <string name="offline_detail_deleted">这条离线缓存已删除</string>
     <string name="offline_expired_stats">有效期 %1$d 天</string>
     <string name="offline_stats">已缓存：媒体 %1$d/%2$d · 文本 %3$d/%4$d · 评论 %5$d 条 · 待同步 %6$d</string>
+
+    <string name="settings_update_section">应用更新</string>
+    <string name="settings_check_update">检查更新</string>
+    <string name="settings_update_button">更新</string>
+    <string name="update_latest_toast">当前为最新版本</string>
+    <string name="update_available_prefix">有新版本，新版本为 </string>
 </resources>

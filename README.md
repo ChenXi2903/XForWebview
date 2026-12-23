@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.2.0-black.svg)]()
+[![Version](https://img.shields.io/badge/version-1.3.0-black.svg)]()
 
 ## 项目简介
 
@@ -116,7 +116,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 5. **离线下载为测试功能**
 
-   离线下载内容只存放在独立 `OfflineStore` 中，只能从「设置 → 离线下载」进入的独立界面查看，不会出现在原生主页，也不会与主页普通缓存合并。图片 / 头像 / 媒体缩略图会持久保存；视频与 GIF 本体不整段下载，离线播放仍可能需要网络。离线点赞 / 回复为实验队列，最多排队 50 条，删除或过期对应帖子时会同时移除相关待同步操作。WiFi 自动更新由 JobScheduler 调度，系统可能按省电策略延迟触发；部分国产 ROM 需要允许自启动 / 后台运行并关闭对 XFW 的省电限制。
+   离线下载内容只存放在独立 `OfflineStore` 中，只能从「设置 → 离线下载」进入的独立界面查看，不会出现在原生主页，也不会与主页普通缓存合并。图片 / 头像 / 媒体缩略图会持久保存；视频与 GIF 本体也会完整下载到私有目录（优先最高画质，占用空间较多），离线播放自动优先使用本地文件。离线点赞 / 回复为实验队列，最多排队 50 条，删除或过期对应帖子时会同时移除相关待同步操作。WiFi 自动更新由 JobScheduler 调度，系统可能按省电策略延迟触发；部分国产 ROM 需要允许自启动 / 后台运行并关闭对 XFW 的省电限制。
 
 6. **代理应用列表权限**
 

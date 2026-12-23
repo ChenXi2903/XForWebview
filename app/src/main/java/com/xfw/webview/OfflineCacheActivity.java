@@ -39,6 +39,7 @@ import com.xfw.webview.data.Tweet;
 import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.ui.TweetAdapter;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.OfflineVideoStore;
 import com.xfw.webview.web.EngineBus;
 import com.xfw.webview.web.EngineController;
 
@@ -552,7 +553,7 @@ public class OfflineCacheActivity extends AppCompatActivity
         box.setPadding(pad, pad / 2, pad, 0);
 
         TextView tip = new TextView(this);
-        tip.setText("数值只接受限定范围内的整数。媒体帖 / 文本帖数量可设为 0；评论数量 1–200；有效期 1–30 天；自动更新提前量 1–24 小时。\n离线内容独立于主界面，不会写入主界面普通缓存。图片 / 头像 / 缩略图会持久缓存；视频与 GIF 本体不整段下载。\n退出此界面后缓存仍在后台进行（通知栏可停止），仅主动停止或进程被杀时结束。");
+        tip.setText("数值只接受限定范围内的整数。媒体帖 / 文本帖数量可设为 0；评论数量 1–200；有效期 1–30 天；自动更新提前量 1–24 小时。\n离线内容独立于主界面，不会写入主界面普通缓存。图片 / 头像 / 缩略图会持久缓存；视频与 GIF 本体也会完整下载（优先最高画质，可能占用较多空间）。\n退出此界面后缓存仍在后台进行（通知栏可停止），仅主动停止或进程被杀时结束。");
         tip.setTextColor(0xFF71767B);
         tip.setTextSize(12f);
         tip.setLineSpacing(0, 1.15f);
@@ -823,6 +824,7 @@ public class OfflineCacheActivity extends AppCompatActivity
             store.clear();
             OfflineActionQueue.clear(this);
             images.clearOfflineCache();
+            OfflineVideoStore.clear(this);
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || manager.isRunning()) return;
                 loadListFromData(new OfflineStore.Data());

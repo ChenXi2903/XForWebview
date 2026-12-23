@@ -532,6 +532,16 @@ public class EngineController {
         }
     }
 
+    public void fetchUserByScreenName(String screenName, TxCallback cb) {
+        try {
+            JSONObject a = new JSONObject();
+            a.put("screenName", screenName == null ? "" : screenName);
+            call("profile", a, cb);
+        } catch (Exception e) {
+            if (cb != null) cb.onResult(false, String.valueOf(e), "profile");
+        }
+    }
+
     public void follow(String userId, boolean want, TxCallback cb) {
         try {
             JSONObject a = new JSONObject();

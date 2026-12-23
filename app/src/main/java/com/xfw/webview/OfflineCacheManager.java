@@ -10,6 +10,7 @@ import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
 import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.OfflineVideoStore;
 import com.xfw.webview.web.EngineBus;
 import com.xfw.webview.web.EngineController;
 
@@ -106,6 +107,7 @@ public class OfflineCacheManager implements EngineBus.HomeListener, EngineBus.De
     private int detailFailureStreak = 0;
     private int detailSuccess = 0;
     private int detailTotalComments = 0;
+    private int videoFailures = 0;
     private int detailToken = 0;
     private String waitingDetailId = "";
     private final List<Tweet> capturedReplies = new ArrayList<>();
@@ -169,6 +171,7 @@ public class OfflineCacheManager implements EngineBus.HomeListener, EngineBus.De
         detailFailureStreak = 0;
         detailSuccess = 0;
         detailTotalComments = 0;
+        videoFailures = 0;
         detailToken++;
         waitingDetailId = "";
         capturedReplies.clear();
@@ -550,7 +553,71 @@ public class OfflineCacheManager implements EngineBus.HomeListener, EngineBus.De
             if (det.focal != null) collectImageUrls(det.focal, urls, includeAuthor);
             for (Tweet r : det.replies) collectImageUrls(r, urls, includeAuthor);
         }
-        runImagePass(seq, new ArrayList<>(urls), 90, 8, () -> saveFinished(seq, false));
+        runImagePass(seq, new ArrayList<>(urls), 90, 3, () -> startVideoPass(seq));
+    }
+
+    // ---------------- 视频 / GIF 缓存 ----------------
+
+    private void startVideoPass(final int seq) {
+        if (!checkRunning(seq)) return;
+        Set<String> urls = new LinkedHashSet<>();
+        for (Tweet t : buildingData.tweets) OfflineVideoStore.collectVideoUrls(t, urls);
+        for (OfflineStore.Detail det : buildingData.details.values()) {
+            if (det == null) continue;
+            if (det.focal != null) OfflineVideoStore.collectVideoUrls(det.focal, urls);
+            for (Tweet r : det.replies) OfflineVideoStore.collectVideoUrls(r, urls);
+        }
+        final List<String> clean = new ArrayList<>();
+        Set<String> dedupe = new LinkedHashSet<>();
+        for (String u : urls) {
+            if (u != null && !u.trim().isEmpty() && dedupe.add(u.trim())) clean.add(u.trim());
+        }
+        if (clean.isEmpty()) {
+            LogBus.add("offline cache: videos none");
+            saveFinished(seq, false);
+            return;
+        }
+        LogBus.add("offline cache: videos start count=" + clean.size());
+        setProgress(93, "正在缓存视频 0/" + clean.size());
+        downloadNextVideo(seq, clean, 0, 0, 0);
+    }
+
+    private void downloadNextVideo(final int seq, final List<String> urls, final int index,
+                                   final int okCount, final int failCount) {
+        if (!checkRunning(seq)) return;
+        final int total = urls.size();
+        if (index >= total) {
+            videoFailures = failCount;
+            LogBus.add("offline cache: videos done ok=" + okCount + " fail=" + failCount);
+            setProgress(98, "视频缓存完成 · 成功 " + okCount
+                    + (failCount > 0 ? " · 失败 " + failCount : ""));
+            saveFinished(seq, false);
+            return;
+        }
+        final String url = urls.get(index);
+        final int itemIndex = index;
+        imagePool.execute(() -> {
+            boolean ok = false;
+            if (!cancelRequested) {
+                ok = OfflineVideoStore.download(ctx, url, (downloaded, size) -> {
+                    int filePct = size > 0 ? (int) Math.max(0, Math.min(100, downloaded * 100 / size)) : 0;
+                    double overall = (itemIndex + filePct / 100.0) / Math.max(1, total);
+                    int pct = 93 + (int) (5.0 * overall);
+                    String text = "正在缓存视频 " + (itemIndex + 1) + "/" + total
+                            + (size > 0 ? " · " + filePct + "%" : " · " + (downloaded / 1024) + " KB");
+                    main.post(() -> {
+                        if (seq == runSeq && running && !cancelRequested) setProgress(pct, text);
+                    });
+                });
+            }
+            final boolean archived = ok;
+            main.post(() -> {
+                if (seq != runSeq || !running) return;
+                downloadNextVideo(seq, urls, index + 1,
+                        archived ? okCount + 1 : okCount,
+                        archived ? failCount : failCount + 1);
+            });
+        });
     }
 
     // ---------------- 图片缓存 ----------------
@@ -628,7 +695,8 @@ public class OfflineCacheManager implements EngineBus.HomeListener, EngineBus.De
                         : (("auto-wifi".equals(trigger)) ? "WiFi 自动更新完成" : ctx.getString(R.string.offline_done)))
                         + "：" + total + " 条帖子" + (prefs.offlineKeepComments() ? " · 评论 " + commentsFinal + " 条" : "")
                         + (failuresFinal > 0 ? " · 评论失败/超时 " + failuresFinal + " 帖"
-                                + (streakFinal >= 8 ? "（连续失败，后续已跳过）" : "") : "");
+                                + (streakFinal >= 8 ? "（连续失败，后续已跳过）" : "") : "")
+                        + (videoFailures > 0 ? " · 视频失败 " + videoFailures + " 个" : "");
                 lastMessage = summary;
                 lastSuccess = true;
                 lastFinishedAt = System.currentTimeMillis();
@@ -745,15 +813,26 @@ public class OfflineCacheManager implements EngineBus.HomeListener, EngineBus.De
 
     public void cleanupOrphanImages(OfflineStore.Data data) {
         Set<String> keep = new LinkedHashSet<>();
+        Set<String> keepVideos = new LinkedHashSet<>();
         if (data != null) {
-            for (Tweet t : data.tweets) collectImageUrls(t, keep, true);
+            for (Tweet t : data.tweets) {
+                collectImageUrls(t, keep, true);
+                OfflineVideoStore.collectVideoUrls(t, keepVideos);
+            }
             for (OfflineStore.Detail det : data.details.values()) {
                 if (det == null) continue;
-                if (det.focal != null) collectImageUrls(det.focal, keep, true);
-                for (Tweet r : det.replies) collectImageUrls(r, keep, true);
+                if (det.focal != null) {
+                    collectImageUrls(det.focal, keep, true);
+                    OfflineVideoStore.collectVideoUrls(det.focal, keepVideos);
+                }
+                for (Tweet r : det.replies) {
+                    collectImageUrls(r, keep, true);
+                    OfflineVideoStore.collectVideoUrls(r, keepVideos);
+                }
             }
         }
         images.retainOnlyOffline(keep);
+        OfflineVideoStore.retainOnly(ctx, keepVideos);
     }
 
     public static boolean hasMedia(Tweet t) {
