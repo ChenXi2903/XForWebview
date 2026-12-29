@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/backToTopBall"
+    android:layout_width="46dp"
+    android:layout_height="46dp"
+    android:background="@drawable/bg_back_to_top"
+    android:clickable="true"
+    android:contentDescription="回到顶部"
+    android:elevation="18dp"
+    android:focusable="true">
+
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:padding="12dp"
+        android:src="@drawable/ic_arrow_up" />
+</FrameLayout>

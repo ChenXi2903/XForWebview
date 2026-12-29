@@ -18,6 +18,9 @@ import android.os.Looper;
 
 import androidx.annotation.Nullable;
 import com.xfw.webview.data.Prefs;
+import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.LogSpec;
+import com.xfw.webview.util.NetworkRecovery;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -46,10 +49,14 @@ public class UpdateDownloadService extends Service {
     private static final String EXTRA_VERSION = "version";
     private static final String EXTRA_SHA256 = "sha256";
 
+    private static final int MAX_CONSECUTIVE_ONLINE_RETRIES = 12;
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean cancelled = false;
     private volatile boolean running = false;
     private Thread worker;
+    private volatile NetworkRecovery recovery;
+    private volatile HttpURLConnection activeConn;
     private String version = "";
     private String expectedSha = "";
 
@@ -109,6 +116,7 @@ public class UpdateDownloadService extends Service {
         }
         running = true;
         cancelled = false;
+        recovery = new NetworkRecovery(this);
         UpdateManager.setDownloading(true, version, 0);
         Notification n = buildProgressNotification(0, "正在连接服务器…", true);
         try {
@@ -118,6 +126,10 @@ public class UpdateDownloadService extends Service {
                 startForeground(NOTIF_PROGRESS_ID, n);
             }
         } catch (Throwable t) {
+            NetworkRecovery r = recovery;
+            recovery = null;
+            if (r != null) r.close();
+            running = false;
             UpdateManager.setDownloading(false, version, 0);
             stopSelf();
             return START_NOT_STICKY;
@@ -129,92 +141,287 @@ public class UpdateDownloadService extends Service {
     }
 
     private void download(String url) {
-        HttpURLConnection conn = null;
-        File part = new File(UpdateManager.updateDir(this), "xfw_update.apk.part");
-        if (part.exists()) //noinspection ResultOfMethodCallIgnored
-            part.delete();
+        final File part = new File(UpdateManager.updateDir(this), "xfw_update.apk.part");
+        File parent = part.getParentFile();
+        if (parent != null && !parent.exists()) //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        NetworkRecovery net = recovery;
+        if (net == null) {
+            net = new NetworkRecovery(this);
+            recovery = net;
+        }
+        final NetworkRecovery netRef = net;
+        final NetworkRecovery.StopCheck stop = () -> cancelled || !running;
+        int consecutiveFailures = 0;
+        int restartFailures = 0;
+        int attempt = 0;
+        boolean forceRestart = false;
+        long knownTotal = -1L;
         try {
-            URL current = new URL(url);
-            for (int hop = 0; hop < 8; hop++) {
-                if (cancelled) { cleanupAndStop(false); return; }
-                conn = (HttpURLConnection) current.openConnection();
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", Prefs.safeUa(this));
-                conn.setRequestProperty("Accept", "application/vnd.android.package-archive,*/*");
-                int code = conn.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    conn = null;
-                    if (loc == null || loc.isEmpty()) throw new Exception("无效重定向");
-                    current = new URL(current, loc);
+            while (running && !cancelled) {
+                if (!netRef.isOnline()) {
+                    long partial = part.exists() ? part.length() : 0L;
+                    LogBus.w(LogSpec.Module.UPDATE, "UPDATE_WAIT_NET",
+                            "partial=" + partial + " known_total=" + knownTotal);
+                    postStatus("网络已断开，等待网络恢复后自动续传…" + partSummary(partial, knownTotal),
+                            pctOf(partial, knownTotal), knownTotal <= 0);
+                    if (!netRef.awaitOnline(0L, stop)) return;
+                    LogBus.i(LogSpec.Module.UPDATE, "UPDATE_NET_RESTORED",
+                            "partial=" + (part.exists() ? part.length() : 0L));
                     continue;
                 }
-                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
-                long total = conn.getContentLengthLong();
-                long done = 0;
-                int lastPct = -1;
-                long lastUi = 0;
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream out = new FileOutputStream(part)) {
-                    byte[] buf = new byte[32768];
-                    int r;
-                    while ((r = in.read(buf)) > 0) {
-                        if (cancelled) { cleanupAndStop(false); return; }
-                        out.write(buf, 0, r);
-                        done += r;
-                        int pct = total > 0 ? (int) Math.max(0, Math.min(100, done * 100 / total)) : 0;
-                        long now = System.currentTimeMillis();
-                        if (pct != lastPct && (now - lastUi >= 150 || pct == 100)) {
-                            lastPct = pct;
-                            lastUi = now;
-                            final int fp = pct;
-                            final long fd = done, ft = total;
-                            main.post(() -> {
-                                if (!running || cancelled) return;
-                                UpdateManager.setDownloadProgress(fp, version);
-                                String text = ft > 0
-                                        ? ("新版本 v" + version + " · " + fp + "% · " + fmtBytes(fd) + " / " + fmtBytes(ft))
-                                        : ("新版本 v" + version + " · " + fmtBytes(fd));
-                                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                                if (nm != null) nm.notify(NOTIF_PROGRESS_ID,
-                                        buildProgressNotification(fp, text, ft <= 0));
-                            });
+                if (forceRestart) {
+                    forceRestart = false;
+                    if (part.exists()) //noinspection ResultOfMethodCallIgnored
+                        part.delete();
+                }
+                attempt++;
+                long attemptStart = part.exists() ? part.length() : 0L;
+                boolean progressed = false;
+                HttpURLConnection conn = null;
+                try {
+                    URL current = new URL(url);
+                    for (int hop = 0; hop < 8; hop++) {
+                        if (!running || cancelled) return;
+                        conn = (HttpURLConnection) current.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(20000);
+                        conn.setRequestProperty("User-Agent", Prefs.safeUa(this));
+                        conn.setRequestProperty("Accept", "application/vnd.android.package-archive,*/*");
+                        if (attemptStart > 0) {
+                            conn.setRequestProperty("Range", "bytes=" + attemptStart + "-");
                         }
+                        activeConn = conn;
+                        netRef.attach(conn);
+                        int code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            netRef.detach(conn);
+                            conn.disconnect();
+                            conn = null;
+                            if (loc == null || loc.isEmpty()) throw new DownloadFatal("无效重定向");
+                            current = new URL(current, loc);
+                            continue;
+                        }
+                        if (code == 416 && attemptStart > 0) {
+                            throw new DownloadRetryable("HTTP 416 Range 越界", true);
+                        }
+                        if (code < 200 || code >= 300) {
+                            if (code >= 500 || code == 408 || code == 429) {
+                                throw new DownloadRetryable("HTTP " + code, false);
+                            }
+                            throw new DownloadFatal("HTTP " + code);
+                        }
+                        boolean append;
+                        long total;
+                        if (code == 206 && attemptStart > 0) {
+                            String cr = conn.getHeaderField("Content-Range");
+                            long crStart = parseContentRangeStart(cr);
+                            long crTotal = parseContentRangeTotal(cr);
+                            if (crStart < 0 || crStart != attemptStart) {
+                                throw new DownloadRetryable("续传区间不匹配", true);
+                            }
+                            append = true;
+                            long cl = conn.getContentLengthLong();
+                            total = crTotal > 0 ? crTotal : (cl > 0 ? attemptStart + cl : -1L);
+                        } else {
+                            // Fresh response (server ignored Range or no partial): restart cleanly.
+                            append = false;
+                            attemptStart = 0;
+                            total = conn.getContentLengthLong();
+                        }
+                        if (total > 0) knownTotal = total;
+                        long done = append ? attemptStart : 0L;
+                        long lastUi = 0L;
+                        int lastPct = -1;
+                        try (InputStream in = conn.getInputStream();
+                             FileOutputStream out = new FileOutputStream(part, append)) {
+                            byte[] buf = new byte[32768];
+                            int r;
+                            while ((r = in.read(buf)) > 0) {
+                                if (!running || cancelled) return;
+                                out.write(buf, 0, r);
+                                done += r;
+                                progressed = true;
+                                int pct = knownTotal > 0
+                                        ? (int) Math.max(0L, Math.min(100L, done * 100L / knownTotal))
+                                        : 0;
+                                long now = System.currentTimeMillis();
+                                if (pct != lastPct && (now - lastUi >= 150L || (knownTotal > 0 && done >= knownTotal))) {
+                                    lastPct = pct;
+                                    lastUi = now;
+                                    final int fp = pct;
+                                    final long fd = done;
+                                    final long ft = knownTotal > 0 ? knownTotal : -1L;
+                                    main.post(() -> {
+                                        if (!running || cancelled) return;
+                                        UpdateManager.setDownloadProgress(fp, version);
+                                        String text = ft > 0
+                                                ? ("新版本 v" + version + " · " + fp + "% · " + fmtBytes(fd) + " / " + fmtBytes(ft))
+                                                : ("新版本 v" + version + " · " + fmtBytes(fd));
+                                        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                                        if (nm != null) nm.notify(NOTIF_PROGRESS_ID,
+                                                buildProgressNotification(fp, text, ft <= 0));
+                                    });
+                                }
+                            }
+                            out.flush();
+                        } finally {
+                            netRef.detach(conn);
+                            activeConn = null;
+                            try { conn.disconnect(); } catch (Throwable ignored) {}
+                            conn = null;
+                        }
+                        long fileLen = part.length();
+                        if (fileLen <= 0) throw new DownloadRetryable("下载内容为空", false);
+                        if (knownTotal > 0 && fileLen < knownTotal) {
+                            throw new DownloadRetryable("连接中断 " + fileLen + "/" + knownTotal, false);
+                        }
+                        if (knownTotal > 0 && fileLen > knownTotal) {
+                            throw new DownloadRetryable("下载长度异常", true);
+                        }
+                        if (!expectedSha.isEmpty()) {
+                            String actual = sha256(part);
+                            if (!expectedSha.equalsIgnoreCase(actual)) {
+                                throw new DownloadRetryable("安装包 SHA-256 校验失败", true);
+                            }
+                        }
+                        File target = UpdateManager.apkFile(this);
+                        if (target.exists()) //noinspection ResultOfMethodCallIgnored
+                            target.delete();
+                        if (!part.renameTo(target)) {
+                            if (!copy(part, target)) throw new DownloadFatal("保存安装包失败");
+                            //noinspection ResultOfMethodCallIgnored
+                            part.delete();
+                        }
+                        UpdateManager.setDownloadProgress(100, version);
+                        UpdateManager.markDownloaded(this, version);
+                        main.post(() -> onDownloadSuccess(target));
+                        return;
                     }
-                    out.flush();
+                    throw new DownloadRetryable("重定向次数过多", false);
+                } catch (DownloadFatal fatal) {
+                    final String msg = fatal.getMessage() == null ? fatal.toString() : fatal.getMessage();
+                    LogBus.e(LogSpec.Module.UPDATE, "UPDATE_DOWNLOAD_FAIL",
+                            "attempt=" + attempt + " fatal=" + msg);
+                    if (part.exists()) //noinspection ResultOfMethodCallIgnored
+                        part.delete();
+                    main.post(() -> onDownloadFailed(msg));
+                    return;
+                } catch (Throwable t) {
+                    if (conn != null) {
+                        netRef.detach(conn);
+                        activeConn = null;
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                        conn = null;
+                    }
+                    if (!running || cancelled) return;
+                    boolean restart = t instanceof DownloadRetryable && ((DownloadRetryable) t).restartFromZero;
+                    if (restart) forceRestart = true;
+                    String err = t.getMessage() == null ? t.toString() : t.getMessage();
+                    long partial = part.exists() ? part.length() : 0L;
+                    if (!netRef.isOnline()) {
+                        LogBus.w(LogSpec.Module.UPDATE, "UPDATE_WAIT_NET",
+                                "attempt=" + attempt + " partial=" + partial + " err=" + err);
+                        postStatus("网络已断开，等待网络恢复后自动续传…" + partSummary(partial, knownTotal),
+                                pctOf(partial, knownTotal), knownTotal <= 0);
+                        if (!netRef.awaitOnline(0L, stop)) return;
+                        LogBus.i(LogSpec.Module.UPDATE, "UPDATE_NET_RESTORED",
+                                "attempt=" + attempt + " partial=" + (part.exists() ? part.length() : 0L));
+                        continue;
+                    }
+                    if (restart) {
+                        restartFailures++;
+                        consecutiveFailures++;
+                    } else if (progressed || partial > attemptStart) {
+                        consecutiveFailures = 0;
+                    } else {
+                        consecutiveFailures++;
+                    }
+                    if (consecutiveFailures >= MAX_CONSECUTIVE_ONLINE_RETRIES
+                            || restartFailures > 2) {
+                        LogBus.e(LogSpec.Module.UPDATE, "UPDATE_DOWNLOAD_FAIL",
+                                "attempt=" + attempt + " err=" + err + " partial=" + partial);
+                        if (part.exists()) //noinspection ResultOfMethodCallIgnored
+                            part.delete();
+                        final String msg = err;
+                        main.post(() -> onDownloadFailed(msg));
+                        return;
+                    }
+                    long backoff = Math.min(6000L, 800L * (1L << Math.min(3, Math.max(0, consecutiveFailures - 1))));
+                    LogBus.w(LogSpec.Module.UPDATE, "UPDATE_RETRY",
+                            "attempt=" + attempt + " retry=" + consecutiveFailures + "/" + MAX_CONSECUTIVE_ONLINE_RETRIES
+                                    + " backoff_ms=" + backoff + " partial=" + partial + " err=" + err);
+                    postStatus("连接中断，正在重试（第 " + consecutiveFailures + " 次）…"
+                                    + partSummary(partial, knownTotal),
+                            pctOf(partial, knownTotal), knownTotal <= 0);
+                    if (!netRef.waitForRetry(backoff, stop)) return;
                 }
-                if (part.length() <= 0) throw new Exception("下载内容为空");
-                if (total > 0 && part.length() != total) throw new Exception("下载不完整");
-                if (!expectedSha.isEmpty()) {
-                    String actual = sha256(part);
-                    if (!expectedSha.equalsIgnoreCase(actual)) throw new Exception("安装包 SHA-256 校验失败");
-                }
-                File target = UpdateManager.apkFile(this);
-                if (target.exists()) //noinspection ResultOfMethodCallIgnored
-                    target.delete();
-                if (!part.renameTo(target)) {
-                    if (!copy(part, target)) throw new Exception("保存安装包失败");
-                    //noinspection ResultOfMethodCallIgnored
-                    part.delete();
-                }
-                UpdateManager.setDownloadProgress(100, version);
-                UpdateManager.markDownloaded(this, version);
-                main.post(() -> onDownloadSuccess(target));
-                return;
             }
-            throw new Exception("重定向次数过多");
-        } catch (Throwable t) {
-            final String msg = t.getMessage() == null ? t.toString() : t.getMessage();
-            main.post(() -> onDownloadFailed(msg));
         } finally {
-            if (conn != null) conn.disconnect();
-            if (part.exists() && !UpdateManager.hasDownloadedApk(this)) {
-                //noinspection ResultOfMethodCallIgnored
-                part.delete();
+            activeConn = null;
+        }
+    }
+
+    private void postStatus(String text, int pct, boolean indeterminate) {
+        final int safePct = Math.max(0, Math.min(100, pct));
+        final String msg = text;
+        main.post(() -> {
+            if (!running || cancelled) return;
+            UpdateManager.setDownloadProgress(safePct, version);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_PROGRESS_ID, buildProgressNotification(safePct, msg, indeterminate));
             }
+        });
+    }
+
+    private static int pctOf(long done, long total) {
+        if (total > 0) return (int) Math.max(0L, Math.min(100L, done * 100L / total));
+        return UpdateManager.getLastDownloadPct();
+    }
+
+    private static String partSummary(long done, long total) {
+        if (done <= 0) return "";
+        if (total > 0) return "（已下载 " + fmtBytes(done) + " / " + fmtBytes(total) + "）";
+        return "（已下载 " + fmtBytes(done) + "）";
+    }
+
+    /** Parses "bytes 1234-5678/9999" start offset; returns -1 if absent. */
+    private static long parseContentRangeStart(String header) {
+        try {
+            if (header == null) return -1;
+            String h = header.trim();
+            int sp = h.indexOf(' ');
+            if (sp >= 0) h = h.substring(sp + 1).trim();
+            int dash = h.indexOf('-');
+            if (dash <= 0) return -1;
+            return Long.parseLong(h.substring(0, dash).trim());
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    /** Parses total length from "bytes 1234-5678/9999"; returns -1 if unknown. */
+    private static long parseContentRangeTotal(String header) {
+        try {
+            if (header == null) return -1;
+            int slash = header.lastIndexOf('/');
+            if (slash < 0) return -1;
+            String tail = header.substring(slash + 1).trim();
+            if ("*".equals(tail)) return -1;
+            return Long.parseLong(tail);
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    private static final class DownloadFatal extends Exception {
+        DownloadFatal(String msg) { super(msg); }
+    }
+
+    private static final class DownloadRetryable extends Exception {
+        final boolean restartFromZero;
+        DownloadRetryable(String msg, boolean restartFromZero) {
+            super(msg);
+            this.restartFromZero = restartFromZero;
         }
     }
 
@@ -268,7 +475,19 @@ public class UpdateDownloadService extends Service {
     }
 
     private void cleanupAndStop(boolean keepNotification) {
+        cancelled = true;
         running = false;
+        NetworkRecovery r = recovery;
+        recovery = null;
+        if (r != null) r.close();
+        HttpURLConnection c = activeConn;
+        activeConn = null;
+        if (c != null) {
+            try { c.disconnect(); } catch (Throwable ignored) {}
+        }
+        Thread w = worker;
+        worker = null;
+        if (w != null) w.interrupt();
         UpdateManager.setDownloading(false, version, 0);
         File part = new File(UpdateManager.updateDir(this), "xfw_update.apk.part");
         if (part.exists()) //noinspection ResultOfMethodCallIgnored
@@ -459,6 +678,17 @@ public class UpdateDownloadService extends Service {
     public void onDestroy() {
         cancelled = true;
         running = false;
+        NetworkRecovery r = recovery;
+        recovery = null;
+        if (r != null) r.close();
+        HttpURLConnection c = activeConn;
+        activeConn = null;
+        if (c != null) {
+            try { c.disconnect(); } catch (Throwable ignored) {}
+        }
+        Thread w = worker;
+        worker = null;
+        if (w != null) w.interrupt();
         UpdateManager.setDownloading(false, version, UpdateManager.getLastDownloadPct());
         super.onDestroy();
     }

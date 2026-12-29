@@ -1,5 +1,8 @@
 package com.xfw.webview;
 
+
+import com.xfw.webview.util.XfwToast;
+import com.xfw.webview.util.ThemeManager;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -44,6 +47,7 @@ public class WebBrowserActivity extends AppCompatActivity {
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeManager.apply(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_web_browser);
         prefs = new Prefs(this);
@@ -60,7 +64,7 @@ public class WebBrowserActivity extends AppCompatActivity {
         startUrl = getIntent().getStringExtra("url");
         String givenTitle = getIntent().getStringExtra("title");
         if (startUrl == null || startUrl.isEmpty()) {
-            Toast.makeText(this, "无效的链接", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "无效的链接");
             finish();
             return;
         }
@@ -104,9 +108,14 @@ public class WebBrowserActivity extends AppCompatActivity {
                     LogBus.add("in-app browser nav: " + u);
                     return false;
                 }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, u));
-                } catch (Throwable ignored) {}
+                if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)
+                        || "sms".equalsIgnoreCase(scheme)) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, u));
+                    } catch (Throwable ignored) {}
+                } else {
+                    LogBus.add("in-app browser blocked scheme: " + u);
+                }
                 return true;
             }
 
@@ -129,7 +138,7 @@ public class WebBrowserActivity extends AppCompatActivity {
                 if (request != null && request.isForMainFrame()) {
                     progress.setVisibility(View.GONE);
                     LogBus.add("in-app browser load error: " + error.getDescription() + " @ " + request.getUrl());
-                    Toast.makeText(WebBrowserActivity.this, "加载失败：" + error.getDescription(), Toast.LENGTH_SHORT).show();
+                    XfwToast.show(WebBrowserActivity.this, "加载失败：" + error.getDescription());
                 }
             }
 

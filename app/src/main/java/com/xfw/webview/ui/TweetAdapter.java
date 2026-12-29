@@ -37,9 +37,12 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.xfw.webview.R;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
+import com.xfw.webview.util.ThemeManager;
+import com.xfw.webview.data.TweetDedupe;
 import com.xfw.webview.util.LogBus;
 import com.xfw.webview.util.OfflineVideoStore;
 import com.xfw.webview.util.TranslationService;
+import com.xfw.webview.util.VideoQuality;
 import com.xfw.webview.util.XFormat;
 
 import java.io.File;
@@ -145,6 +148,17 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         public void onPlayerError(@NonNull PlaybackException error) {
             if (autoSlot == null) return;
             LogBus.add("autoplay error: " + error.getErrorCodeName() + " " + error.getMessage());
+            String cur = autoUrlList.isEmpty() ? "" : autoUrlList.get(autoRetryCount % autoUrlList.size());
+            boolean localFailed = cur.startsWith("file://");
+            if (localFailed && autoUrlList.size() > 1 && autoRetryCount < autoUrlList.size() - 1) {
+                // Corrupt archived file: rotate to the next remote URL instead of giving up.
+                autoFirstFrame = false;
+                autoRetryCount++;
+                autoMain.removeCallbacks(autoLoadTimeoutRunnable);
+                LogBus.add("autoplay offline file failed, retry online: key=" + autoActiveKey);
+                reloadAutoMedia();
+                return;
+            }
             if (!autoFirstFrame) {
                 handleAutoFailure("error");
             } else {
@@ -196,8 +210,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             java.util.Set<String> seen = new java.util.HashSet<>();
             for (Tweet t : data) {
                 if (t == null) continue;
-                String id = t.id == null ? "" : t.id.trim();
-                if (!id.isEmpty() && !seen.add(id)) continue;
+                if (TweetDedupe.isDuplicate(seen, t)) continue;
                 items.add(t);
             }
         }
@@ -207,17 +220,14 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
 
     public void appendItems(List<Tweet> data) {
         if (data == null || data.isEmpty()) return;
-        // Final safety net: never let a duplicate tweet id reach the RecyclerView,
+        // Final safety net: never let a duplicate post reach the RecyclerView,
         // even if a caller forgets to de-duplicate overlapping timeline pages.
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (Tweet t : items) {
-            if (t != null && t.id != null) seen.add(t.id.trim());
-        }
+        for (Tweet t : items) TweetDedupe.mark(seen, t);
         List<Tweet> added = new ArrayList<>();
         for (Tweet t : data) {
             if (t == null) continue;
-            String id = t.id == null ? "" : t.id.trim();
-            if (!id.isEmpty() && !seen.add(id)) continue;
+            if (TweetDedupe.isDuplicate(seen, t)) continue;
             added.add(t);
         }
         if (added.isEmpty()) return;
@@ -323,6 +333,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         if (autoHolder == h) stopAutoplay(false);
         if (pendingDwellHolder == h) cancelDwell();
         Tweet t = items.get(position);
+        int accent = ThemeManager.accent(h.itemView.getContext());
         boolean big = bigHeader && position == bigHeaderPos;
         float density = h.itemView.getResources().getDisplayMetrics().density;
 
@@ -340,10 +351,21 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         h.tvHandle.setOnClickListener(profileClick);
         h.ivVerified.setOnClickListener(profileClick);
 
+        if (h.tvRetweeted != null) {
+            String rb = t.retweetedByName != null && !t.retweetedByName.isEmpty()
+                    ? t.retweetedByName
+                    : (t.retweetedBy != null ? "@" + t.retweetedBy : "");
+            if (!rb.isEmpty()) {
+                h.tvRetweeted.setVisibility(View.VISIBLE);
+                h.tvRetweeted.setText(rb + " 转推");
+            } else {
+                h.tvRetweeted.setVisibility(View.GONE);
+            }
+        }
         String displayName = !t.name.isEmpty() ? t.name : (!t.screenName.isEmpty() ? t.screenName : "X 用户");
         h.tvName.setText(displayName);
         h.ivVerified.setVisibility(t.verified ? View.VISIBLE : View.GONE);
-        h.ivVerified.setColorFilter(0xFF1D9BF0);
+        h.ivVerified.setColorFilter(accent);
         if (t.screenName != null && !t.screenName.isEmpty()) {
             h.tvHandle.setVisibility(View.VISIBLE);
             h.tvHandle.setText("@" + t.screenName);
@@ -358,7 +380,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             h.tvReplyTo.setVisibility(View.GONE);
         }
 
-        h.tvText.setTextSize(big ? 17 : 15);
+        h.tvText.setTextSize(scaledSp(big ? 17f : 15f));
         setLinkedText(h.tvText, t.text, t);
 
         // Translation block (below original text, X-style)
@@ -367,7 +389,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             String langName = TranslationService.langLabel(t.translationLang);
             if (t.showTranslation) {
                 h.tvTranslation.setVisibility(View.VISIBLE);
-                h.tvTranslation.setTextSize(big ? 16 : 15);
+                h.tvTranslation.setTextSize(scaledSp(big ? 16f : 15f));
                 h.tvTranslation.setText(t.translation);
                 h.tvTranslationMeta.setVisibility(View.VISIBLE);
                 h.tvTranslationMeta.setText("翻译自 " + (langName.isEmpty() ? "原文" : langName) + " · 点按显示原文");
@@ -396,13 +418,14 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             ImageLoader.get(h.itemView.getContext()).load(q.avatar, h.ivQuotedAvatar, true);
             h.tvQuotedName.setText(!q.name.isEmpty() ? q.name : (!q.screenName.isEmpty() ? q.screenName : "X 用户"));
             h.ivQuotedVerified.setVisibility(q.verified ? View.VISIBLE : View.GONE);
-            h.ivQuotedVerified.setColorFilter(0xFF1D9BF0);
+            h.ivQuotedVerified.setColorFilter(accent);
             if (q.screenName != null && !q.screenName.isEmpty()) {
                 h.tvQuotedHandle.setVisibility(View.VISIBLE);
                 h.tvQuotedHandle.setText("@" + q.screenName);
             } else {
                 h.tvQuotedHandle.setVisibility(View.GONE);
             }
+            h.tvQuotedText.setTextSize(scaledSp(14f));
             setLinkedText(h.tvQuotedText, q.text, q);
             bindMedia(h.itemView.getContext(), h.quotedMediaContainer, q, true, 0, null);
             View.OnClickListener quotedProfileClick = v -> { if (listener != null) listener.onProfile(q); };
@@ -434,7 +457,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         h.tvLikeCount.setTextColor(t.favorited ? 0xFFF91880 : dim);
 
         h.ivBookmark.setImageResource(t.bookmarked ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark);
-        h.ivBookmark.setColorFilter(t.bookmarked ? 0xFF1D9BF0 : dim);
+        h.ivBookmark.setColorFilter(t.bookmarked ? accent : dim);
 
         h.ivReply.setColorFilter(dim);
         h.ivShare.setColorFilter(dim);
@@ -455,13 +478,29 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         });
         h.itemReply.setOnClickListener(v -> { if (listener != null) listener.onReply(t); });
         h.itemRetweet.setOnClickListener(v -> { if (listener != null) listener.onRetweet(t); });
-        h.itemLike.setOnClickListener(v -> { if (listener != null) listener.onLike(t); });
-        h.itemBookmark.setOnClickListener(v -> { if (listener != null) listener.onBookmark(t); });
+        h.itemLike.setOnClickListener(v -> {
+            bounce(h.ivLike);
+            if (listener != null) listener.onLike(t);
+        });
+        h.itemBookmark.setOnClickListener(v -> {
+            bounce(h.ivBookmark);
+            if (listener != null) listener.onBookmark(t);
+        });
         h.itemShare.setOnClickListener(v -> { if (listener != null) listener.onShare(t); });
         h.btnMore.setOnClickListener(v -> { if (listener != null) listener.onMore(t, v); });
         if (attachedRv != null && attachedRv.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
             scheduleEvaluate(220);
         }
+    }
+
+    private static void bounce(View v) {
+        if (v == null) return;
+        v.animate().cancel();
+        v.animate().scaleX(1.22f).scaleY(1.22f).setDuration(90)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(130)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.4f)).start())
+                .start();
     }
 
     private void setLinkedText(TextView tv, String text, Tweet owner) {
@@ -471,12 +510,13 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             CharSequence cs = tv.getText();
             if (cs instanceof Spannable) {
                 Spannable sp = (Spannable) cs;
+                int linkColor = ThemeManager.accent(tv.getContext());
                 URLSpan[] spans = sp.getSpans(0, sp.length(), URLSpan.class);
                 for (URLSpan s : spans) {
                     String url = s.getURL();
                     int st = sp.getSpanStart(s), en = sp.getSpanEnd(s), fl = sp.getSpanFlags(s);
                     sp.removeSpan(s);
-                    sp.setSpan(new InternalLinkSpan(url, owner), st, en, fl);
+                    sp.setSpan(new InternalLinkSpan(url, owner, linkColor), st, en, fl);
                 }
             }
         } catch (Throwable ignored) {}
@@ -485,10 +525,12 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
     private class InternalLinkSpan extends ClickableSpan {
         private final String url;
         private final Tweet owner;
+        private final int color;
 
-        InternalLinkSpan(String url, Tweet owner) {
+        InternalLinkSpan(String url, Tweet owner, int color) {
             this.url = url;
             this.owner = owner;
+            this.color = color;
         }
 
         @Override
@@ -499,7 +541,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         @Override
         public void updateDrawState(@NonNull TextPaint ds) {
             super.updateDrawState(ds);
-            ds.setColor(0xFF1D9BF0);
+            ds.setColor(color);
             ds.setUnderlineText(false);
         }
     }
@@ -517,15 +559,24 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         float d = ctx.getResources().getDisplayMetrics().density;
         int n = Math.min(list.size(), 4);
         int gap = (int) (2 * d);
+        boolean multi = n > 1;
+        if (multi) {
+            // 多图：只裁外圈 14dp 圆角，中间保留 2dp 细缝。
+            container.setBackgroundResource(R.drawable.bg_round14);
+            container.setClipToOutline(true);
+        } else {
+            container.setBackground(null);
+            container.setClipToOutline(false);
+        }
         if (n == 1) {
             int h = (int) ((compact ? 120 : (bigMode == 1 ? 240 : 200)) * d);
-            container.addView(mediaView(ctx, list.get(0), ViewGroup.LayoutParams.MATCH_PARENT, h, t, 0, autoHolder));
+            container.addView(mediaView(ctx, list.get(0), ViewGroup.LayoutParams.MATCH_PARENT, h, t, 0, autoHolder, true));
         } else if (n == 2) {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             int h = (int) ((compact ? 100 : 150) * d);
             for (int i = 0; i < 2; i++) {
-                View v = mediaView(ctx, list.get(i), 0, h, t, i, autoHolder);
+                View v = mediaView(ctx, list.get(i), 0, h, t, i, autoHolder, false);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, h, 1f);
                 if (i == 1) lp.leftMargin = gap;
                 row.addView(v, lp);
@@ -535,16 +586,16 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             int total = (int) ((compact ? 120 : 210) * d);
-            View left = mediaView(ctx, list.get(0), 0, total, t, 0, autoHolder);
+            View left = mediaView(ctx, list.get(0), 0, total, t, 0, autoHolder, false);
             row.addView(left, new LinearLayout.LayoutParams(0, total, 1f));
             LinearLayout col = new LinearLayout(ctx);
             col.setOrientation(LinearLayout.VERTICAL);
             int each = (total - gap) / 2;
-            View r1 = mediaView(ctx, list.get(1), 0, each, t, 1, autoHolder);
+            View r1 = mediaView(ctx, list.get(1), 0, each, t, 1, autoHolder, false);
             LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, each);
             l1.leftMargin = gap;
             col.addView(r1, l1);
-            View r2 = mediaView(ctx, list.get(2), 0, each, t, 2, autoHolder);
+            View r2 = mediaView(ctx, list.get(2), 0, each, t, 2, autoHolder, false);
             LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, each);
             l2.leftMargin = gap;
             l2.topMargin = gap;
@@ -560,7 +611,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 for (int colIdx = 0; colIdx < 2; colIdx++) {
                     int idx = rowIdx * 2 + colIdx;
-                    View v = mediaView(ctx, list.get(idx), 0, each, t, idx, autoHolder);
+                    View v = mediaView(ctx, list.get(idx), 0, each, t, idx, autoHolder, false);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, each, 1f);
                     if (colIdx == 1) lp.leftMargin = gap;
                     if (rowIdx == 1) lp.topMargin = gap;
@@ -573,12 +624,16 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
     }
 
     private View mediaView(android.content.Context ctx, Tweet.Media m, int width, int height,
-                           Tweet owner, int index, VH autoHolder) {
+                           Tweet owner, int index, VH autoHolder, boolean rounded) {
         FrameLayout frame = new FrameLayout(ctx);
+        float d = ctx.getResources().getDisplayMetrics().density;
+        if (rounded) {
+            frame.setBackgroundResource(R.drawable.bg_round14);
+            frame.setClipToOutline(true);
+        }
         ImageView iv = new ImageView(ctx);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iv.setBackgroundResource(R.drawable.bg_round12);
-        iv.setClipToOutline(true);
+        iv.setBackgroundColor(ThemeManager.surfaceHigh(ctx));
         frame.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         String url = m.thumb != null && !m.thumb.isEmpty() ? m.thumb : m.url;
         ImageLoader.get(ctx).load(url, iv, false);
@@ -587,11 +642,27 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             play.setImageResource(R.drawable.ic_play);
             play.setColorFilter(Color.WHITE);
             play.setBackgroundResource(R.drawable.bg_circle_translucent);
-            int sz = (int) (44 * ctx.getResources().getDisplayMetrics().density);
-            int pad = (int) (10 * ctx.getResources().getDisplayMetrics().density);
+            int sz = (int) (44 * d);
+            int pad = (int) (10 * d);
             play.setPadding(pad, pad, pad, pad);
             FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER);
             frame.addView(play, plp);
+
+            // 视频 / GIF 角标胶囊
+            TextView badge = new TextView(ctx);
+            badge.setText(isGifMedia(m) ? "GIF" : "视频");
+            badge.setTextSize(10f);
+            badge.setTextColor(Color.WHITE);
+            badge.setBackgroundResource(R.drawable.bg_speed_badge);
+            int hpad = (int) (6 * d), vpad = (int) (2 * d);
+            badge.setPadding(hpad, vpad, hpad, vpad);
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.START);
+            blp.leftMargin = (int) (7 * d);
+            blp.bottomMargin = (int) (7 * d);
+            frame.addView(badge, blp);
+
             if (autoHolder != null && !resolveAutoUrls(m).isEmpty()) {
                 MediaSlot slot = new MediaSlot();
                 slot.frame = frame;
@@ -621,11 +692,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
     /** 预览优先选择 720p 左右的高质量变体，避免低码率糊片；失败重试时再轮换其他地址。 */
     private static long previewQualityRank(Tweet.Media.Variant v) {
         if (v == null) return 0L;
-        int height = 0;
-        try {
-            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("(\\d{3,4})p").matcher(v.label == null ? "" : v.label);
-            if (mm.find()) height = Integer.parseInt(mm.group(1));
-        } catch (Throwable ignored) {}
+        int height = VideoQuality.effectiveHeight(v);
         if (height >= 360 && height <= 720) return 1_000_000L + height;
         if (height > 720) return 500_000L + height;
         if (height > 0) return 250_000L + height;
@@ -657,6 +724,13 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
     private Prefs prefs() {
         if (prefs == null && attachedRv != null) prefs = new Prefs(attachedRv.getContext());
         return prefs;
+    }
+
+    /** 信息流文字字号缩放（85%–125%，在设置 → 内容与播放里调节）。 */
+    private float scaledSp(float baseSp) {
+        Prefs p = prefs();
+        int pct = p == null ? 100 : p.feedTextScale();
+        return baseSp * pct / 100f;
     }
 
     private float videoStartRatio() {
@@ -797,6 +871,12 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
     private void evaluateAutoplay() {
         if (autoPaused || attachedRv == null) return;
         if (attachedRv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
+        Prefs p = prefs();
+        if (p != null && !p.autoplayEnabled()) {
+            cancelDwell();
+            if (autoSlot != null) stopAutoplay(false);
+            return;
+        }
 
         if (autoSlot != null) {
             boolean attached = autoHolder != null
@@ -871,6 +951,8 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
 
     private void startAutoplay(VH holder, MediaSlot slot) {
         if (autoPaused || holder == null || slot == null || slot.media == null) return;
+        Prefs p = prefs();
+        if (p != null && !p.autoplayEnabled()) return;
         String key = slot.key();
         if (isAutoFailedRecently(key)) return;
         if (autoSlot == slot && autoHolder == holder && autoTexture != null) return;
@@ -880,8 +962,9 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
         List<String> urls = resolveAutoUrls(slot.media);
         File cached = OfflineVideoStore.findCached(holder.itemView.getContext(), slot.media);
         if (cached != null) {
-            urls.clear();
-            urls.add(Uri.fromFile(cached).toString());
+            String localUri = Uri.fromFile(cached).toString();
+            urls.remove(localUri);
+            urls.add(0, localUri); // keep remote URLs after it for online fallback
         }
         if (urls.isEmpty()) return;
         autoHolder = holder;
@@ -1007,7 +1090,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
 
     static class VH extends RecyclerView.ViewHolder {
         final ImageView ivAvatar, ivVerified, btnMore;
-        final TextView tvName, tvHandle, tvTime, tvReplyTo, tvText, tvTranslation, tvTranslationMeta;
+        final TextView tvRetweeted, tvName, tvHandle, tvTime, tvReplyTo, tvText, tvTranslation, tvTranslationMeta;
         final LinearLayout quotedBox;
         final ImageView ivQuotedAvatar, ivQuotedVerified;
         final TextView tvQuotedName, tvQuotedHandle, tvQuotedText;
@@ -1023,6 +1106,7 @@ public class TweetAdapter extends RecyclerView.Adapter<TweetAdapter.VH> {
             ivAvatar = v.findViewById(R.id.ivAvatar);
             ivVerified = v.findViewById(R.id.ivVerified);
             btnMore = v.findViewById(R.id.btnMore);
+            tvRetweeted = v.findViewById(R.id.tvRetweeted);
             tvName = v.findViewById(R.id.tvName);
             tvHandle = v.findViewById(R.id.tvHandle);
             tvTime = v.findViewById(R.id.tvTime);

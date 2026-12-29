@@ -11,14 +11,13 @@ import android.webkit.WebView;
 
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.util.LogBus;
-import com.xfw.webview.web.EngineBus;
 import com.xfw.webview.web.EngineController;
 
 import org.json.JSONObject;
 
 /**
- * Periodic unmetered-network job. If the app is already alive it reuses the main engine; otherwise
- * it spins up a short-lived headless WebView engine just for this automatic cache update.
+ * Periodic unmetered-network job. It always spins up a short-lived, dedicated headless WebView
+ * engine for this automatic cache update so it never shares the home timeline session.
  */
 public class OfflineAutoCacheJobService extends JobService implements OfflineCacheManager.Listener {
 
@@ -43,27 +42,14 @@ public class OfflineAutoCacheJobService extends JobService implements OfflineCac
         manager = OfflineCacheManager.get(this);
         if (manager.isRunning()) return false;
 
-        EngineController existing = EngineBus.getEngine();
-        if (existing != null && existing.isHookReady()) {
-            params = jobParameters;
-            jobActive = true;
-            manager.addListener(this);
-            String err = manager.start(existing, "auto-wifi");
-            if (err != null) {
-                LogBus.add("auto-wifi: rejected: " + err);
-                finishJob();
-                return false;
-            }
-            crawlStarted = true;
-            LogBus.add("auto-wifi: started with running engine");
-            return true;
-        }
-
+        // Always use a dedicated headless WebView for auto caching. Sharing the main home
+        // engine used to feed the same home timeline into the offline builder and could
+        // duplicate home content; the offline host now has its own page/session.
         params = jobParameters;
         jobActive = true;
         crawlStarted = false;
         manager.addListener(this);
-        LogBus.add("auto-wifi: starting headless engine");
+        LogBus.add("auto-wifi: starting dedicated headless engine");
         startHeadlessEngine();
         return true;
     }

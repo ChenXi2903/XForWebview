@@ -77,6 +77,7 @@
     flags: {},        // operationName -> { append: bool } (one-shot, set by our own requests)
     cursors: {},      // homeBottom, userBottom, searchBottom etc.
     lastHomeAt: 0,
+    lastHomeOp: '',
     selfProfile: null
   };
   var QUERIES = window.__XFW_QUERIES__ = window.__XFW_QUERIES__ || {};
@@ -196,6 +197,9 @@
         }
       }
     }
+    if ((g.op === 'HomeTimeline' || g.op === 'HomeLatestTimeline') && !META._inNativeFetch) {
+      META.lastHomeOp = g.op;
+    }
     var flag = META.flags[g.op];
     if (flag) { rec.append = !!flag.append; rec.tag = flag.tag || ''; delete META.flags[g.op]; }
     b3('onGraphQLMeta', g.op, g.qid, '{}');
@@ -211,11 +215,22 @@
     return null;
   }
 
-  function qualityLabel(u, br) {
-    var mm = String(u || '').match(/(\d{3,4})x(\d{3,4})/);
-    if (mm) {
-      var hh = parseInt(mm[2], 10);
-      if (hh > 0) return hh + 'p';
+  function parseVideoDims(u) {
+    var re = /(?:^|[^0-9])(\d{3,4})\s*[xX\u00d7]\s*(\d{3,4})(?:$|[^0-9])/;
+    var mm = String(u || '').match(re);
+    if (!mm) return null;
+    var w = parseInt(mm[1], 10);
+    var h = parseInt(mm[2], 10);
+    if (w < 144 || h < 144 || w > 8000 || h > 8000) return null;
+    return { w: w, h: h };
+  }
+
+  function qualityLabel(u, br, dims) {
+    var d = dims || parseVideoDims(u);
+    if (d) {
+      // Use the short side so portrait clips (e.g. 720x1280) are labelled 720p, not 1280p.
+      var shortSide = Math.min(d.w, d.h);
+      if (shortSide > 0) return shortSide + 'p';
     }
     if (br) return Math.round(br / 1000) + 'k';
     return '默认';
@@ -242,10 +257,17 @@
         var seenLabel = {};
         for (var k = 0; k < mp4s.length; k++) {
           var item = mp4s[k];
-          var label = qualityLabel(item.url, item.bitrate);
+          var dims = parseVideoDims(item.url);
+          var label = qualityLabel(item.url, item.bitrate, dims);
           if (seenLabel[label]) continue;
           seenLabel[label] = 1;
-          variantsOut.push({ url: item.url, label: label, bitrate: item.bitrate });
+          variantsOut.push({
+            url: item.url,
+            label: label,
+            bitrate: item.bitrate,
+            width: dims ? dims.w : 0,
+            height: dims ? dims.h : 0
+          });
         }
         if (variantsOut.length > 0) videoUrl = variantsOut[0].url;
       }
@@ -264,7 +286,7 @@
     return out;
   }
 
-  function convertTweet(t, entryId) {
+  function convertTweet(t, entryId, rtDepth) {
     try {
       var legacy = t.legacy || {};
       var ur = (t.core && t.core.user_results && t.core.user_results.result) ||
@@ -273,6 +295,24 @@
       var ul = (ur && ur.legacy) || {};
       var uc = (ur && ur.core) || {};
       var uav = (ur && ur.avatar && typeof ur.avatar === 'object') ? ur.avatar : {};
+      var outerScreenName = uc.screen_name || ul.screen_name || (ur && ur.screen_name) || '';
+      var outerName = uc.name || ul.name || (ur && ur.name) || '';
+      // Retweets often arrive with a different wrapper id. Canonicalize to the original tweet
+      // (its id + author + media) and only remember who reposted it, so the same original post
+      // cannot appear twice under two different retweet ids.
+      if (!rtDepth) {
+        var rtRes = (legacy.retweeted_status_result && legacy.retweeted_status_result.result) ||
+                    (t.retweeted_status_result && t.retweeted_status_result.result) || null;
+        var rtRaw = rtRes ? unwrapTweet(rtRes) : null;
+        if (rtRaw && !(rtRaw.legacy && rtRaw.legacy.retweeted_status_result) && !rtRaw.retweeted_status_result) {
+          var rtDto = convertTweet(rtRaw, entryId, 1);
+          if (rtDto) {
+            if (!rtDto.retweetedBy) rtDto.retweetedBy = outerScreenName;
+            if (!rtDto.retweetedByName) rtDto.retweetedByName = outerName;
+            return rtDto;
+          }
+        }
+      }
       var text = legacy.full_text || '';
       var noteRes = t.note_tweet && t.note_tweet.note_tweet_results && t.note_tweet.note_tweet_results.result;
       if (noteRes && noteRes.text) text = noteRes.text;
@@ -289,7 +329,7 @@
       return {
         id: String(t.rest_id),
         text: String(text),
-        createdAt: uc.created_at || legacy.created_at || '',
+        createdAt: legacy.created_at || '',
         lang: legacy.lang || '',
         userId: ur && ur.rest_id ? String(ur.rest_id) : '',
         screenName: screenName,
@@ -308,6 +348,8 @@
         inReplyToTweetId: legacy.in_reply_to_status_id_str || '',
         conversationId: legacy.conversation_id_str || '',
         entryId: entryId || '',
+        retweetedBy: '',
+        retweetedByName: '',
         quoted: quoted
       };
     } catch (e) {
@@ -490,10 +532,11 @@
   }
 
   function handleResponse(rec, text) {
-    if (!rec || !text) return;
-    if (text.length < 2 || text.charAt(0) !== '{') return;
+    if (!rec || typeof text !== 'string') return;
+    var raw = text.replace(/^\uFEFF/, '').trim();
+    if (raw.length < 2 || raw.charAt(0) !== '{') return;
     var json;
-    try { json = JSON.parse(text); } catch (e) { return; }
+    try { json = JSON.parse(raw); } catch (e) { return; }
     if (json && json.errors && json.errors.length && !json.data) {
       b2('onGraphQLError', rec.op, JSON.stringify(json.errors.slice(0, 3)).slice(0, 600));
       return; // GraphQL error without data: keep existing native UI untouched
@@ -502,7 +545,13 @@
     var users = extractUsers(json);
     var cursors = findCursors(json);
     if (rec.op === 'HomeTimeline' || rec.op === 'HomeLatestTimeline') {
-      if (cursors.bottom) META.cursors.homeBottom = cursors.bottom;
+      META.lastHomeOp = rec.op;
+      if (!META.cursors.homeByOp) META.cursors.homeByOp = {};
+      if (cursors.bottom) {
+        META.cursors.homeByOp[rec.op] = cursors.bottom;
+        META.cursors.homeBottom = cursors.bottom;
+        META.cursors.homeBottomOp = rec.op;
+      }
       META.lastHomeAt = Date.now();
     }
     if (rec.op === 'SearchTimeline' && cursors.bottom) META.cursors.searchBottom = cursors.bottom;
@@ -516,7 +565,11 @@
     if (cursors.bottom) payload.bottomCursor = cursors.bottom;
     if (rec.append) payload.append = true;
     if (rec.tag) payload.reqTag = rec.tag;
-    if (rec.op === 'HomeTimeline' || rec.op === 'HomeLatestTimeline') payload.home = true;
+    if (rec.op === 'HomeTimeline' || rec.op === 'HomeLatestTimeline') {
+      payload.home = true;
+      payload.homeOp = rec.op;
+      payload.homeTab = rec.op === 'HomeLatestTimeline' ? 'following' : 'foryou';
+    }
     if (rec.op === 'CreateFriendship') {
       payload.following = true;
       if (rec.targetUserId) payload.followUserId = rec.targetUserId;
@@ -657,6 +710,13 @@
     return '';
   }
 
+  var MUTATION_OPS = {
+    FavoriteTweet: 1, UnfavoriteTweet: 1, CreateRetweet: 1, DeleteRetweet: 1,
+    CreateTweet: 1, CreateBookmark: 1, DeleteBookmark: 1,
+    CreateFriendship: 1, DestroyFriendship: 1
+  };
+  function isMutationOp(op) { return !!MUTATION_OPS[op]; }
+
   function doFetch(op, qid, bodyObj, appendFlag, tag) {
     var url = 'https://x.com/i/api/graphql/' + qid + '/' + op;
     var init = {
@@ -682,13 +742,27 @@
           });
         }
         return resp.text().then(function (t) {
-          try { return JSON.parse(t); } catch (e) { return {}; }
+          var parsed;
+          try { parsed = JSON.parse(t); } catch (e) { throw new Error('接口返回异常（非 JSON）'); }
+          if (!parsed || typeof parsed !== 'object') throw new Error('接口返回空数据');
+          if (parsed.errors && parsed.errors.length) {
+            var msgs = [];
+            for (var i = 0; i < parsed.errors.length && i < 3; i++) {
+              var er = parsed.errors[i];
+              var m = er && (er.message || er.code || er.extensions && er.extensions.code);
+              if (m) msgs.push(String(m));
+            }
+            var errText = msgs.join('; ') || 'GraphQL 请求失败';
+            if (isMutationOp(op) || !parsed.data) throw new Error(errText);
+          }
+          if (!parsed.data) throw new Error('接口返回空数据');
+          return parsed;
         });
       });
     }
     return attempt().catch(function (err) {
       var msg = String((err && err.message) || err || '');
-      if (/Failed to fetch|NetworkError|Load failed|network/i.test(msg)) {
+      if (!isMutationOp(op) && /Failed to fetch|NetworkError|Load failed|network/i.test(msg)) {
         // one retry after a short delay for transient network failures
         return new Promise(function (resolve) { setTimeout(resolve, 450); }).then(attempt);
       }
@@ -767,14 +841,21 @@
     return { op: op, variables: v };
   }
 
-  function homeTemplate() {
+  function homeTemplate(preferredOp) {
     var op = null, tplVars = null;
-    if (META.templates['HomeTimeline']) { op = 'HomeTimeline'; tplVars = META.templates['HomeTimeline'].variables; }
-    else if (META.templates['HomeLatestTimeline']) { op = 'HomeLatestTimeline'; tplVars = META.templates['HomeLatestTimeline'].variables; }
-    if (!op) {
-      var q1 = getQueryId('HomeTimeline');
-      if (q1) { op = 'HomeTimeline'; }
-      else if (getQueryId('HomeLatestTimeline')) { op = 'HomeLatestTimeline'; }
+    var candidates = [];
+    function addCandidate(o) {
+      if (!o || candidates.indexOf(o) >= 0) return;
+      if (META.templates[o] || getQueryId(o)) candidates.push(o);
+    }
+    addCandidate(preferredOp);
+    addCandidate(META.lastHomeOp);
+    addCandidate(META.cursors.homeBottomOp);
+    addCandidate('HomeTimeline');
+    addCandidate('HomeLatestTimeline');
+    if (candidates.length) {
+      op = candidates[0];
+      if (META.templates[op]) tplVars = META.templates[op].variables;
     }
     var v;
     try { v = tplVars ? JSON.parse(JSON.stringify(tplVars)) : {}; } catch (e) { v = {}; }
@@ -787,12 +868,22 @@
     return { op: op, variables: v };
   }
 
-  function doRefreshHome(tag) {
-    var hb = homeTemplate();
+  function isHomeOp(op) {
+    return op === 'HomeTimeline' || op === 'HomeLatestTimeline';
+  }
+
+  function doRefreshHome(tag, preferredOp) {
+    var explicit = isHomeOp(preferredOp);
+    var hb = explicit ? homeTemplateFor(preferredOp) : homeTemplate();
     if (!hb.op) return Promise.reject(new Error('缺少接口编号 HomeTimeline'));
     try { delete hb.variables.cursor; } catch (e) {}
-    return doRead(hb.op, hb.variables, { append: false, tag: tag || '' }).catch(function (err) {
-      // If the current op failed at the HTTP layer, retry once with the alternate home timeline op.
+    var p = doRead(hb.op, hb.variables, { append: false, tag: tag || '' });
+    if (explicit) {
+      // 双时间线模式下每个标签页固定使用自己的 operation，失败也不能回退到另一条时间线。
+      return p;
+    }
+    return p.catch(function (err) {
+      // Legacy callers without an explicit op: if the current op failed at the HTTP layer, retry once with the alternate op.
       var alt = hb.op === 'HomeTimeline' ? 'HomeLatestTimeline' : 'HomeTimeline';
       var msg = String((err && err.message) || err || '');
       if (!getQueryId(alt) || !/^HTTP /.test(msg)) throw err;
@@ -803,11 +894,22 @@
     });
   }
 
-  function doLoadMoreHome(tag) {
-    var hb = homeTemplate();
-    if (!hb.op) return Promise.reject(new Error('缺少接口编号 HomeTimeline'));
-    var cur = META.cursors.homeBottom || '';
+  function doLoadMoreHome(tag, fallbackCursor, preferredOp) {
+    var explicit = isHomeOp(preferredOp);
+    var op = explicit ? preferredOp : '';
+    var cur = '';
+    if (explicit) {
+      var byOp = META.cursors.homeByOp || {};
+      cur = byOp[op] || (META.cursors.homeBottomOp === op ? META.cursors.homeBottom : '') || String(fallbackCursor || '');
+    } else {
+      // Cursor and operation must come from the same timeline response; mixing HomeTimeline with a
+      // HomeLatestTimeline cursor (or vice versa) makes X return an empty/error page.
+      op = META.cursors.homeBottomOp || META.lastHomeOp || '';
+      cur = META.cursors.homeBottom || String(fallbackCursor || '');
+    }
     if (!cur) return Promise.reject(new Error('没有更多内容了'));
+    var hb = explicit ? homeTemplateFor(op) : homeTemplate(op);
+    if (!hb.op) return Promise.reject(new Error('缺少接口编号 HomeTimeline'));
     hb.variables.cursor = cur;
     return doRead(hb.op, hb.variables, { append: true, tag: tag || '' });
   }
@@ -889,11 +991,54 @@
           return;
         }
         btn.click();
-        resolve(true);
+        if (want) { resolve(true); return; }
+        // Clicking Following in X's web UI opens a menu with an "Unfollow" item; only clicking
+        // that item performs DestroyFriendship. Verify either the menu click or a direct state flip.
+        var tries = 0;
+        function findConfirmItem() {
+          var nodes = document.querySelectorAll('[role="menuitem"],[data-testid="Dropdown"] button,[data-testid="confirmationSheetConfirm"],button');
+          for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (el === btn) continue;
+            var tx = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (tx.indexOf('unfollow') >= 0 || tx.indexOf('取消关注') >= 0 || tx.indexOf('停止关注') >= 0) return el;
+          }
+          return null;
+        }
+        function pollConfirm() {
+          var item = findConfirmItem();
+          if (item) {
+            item.click();
+            resolve(true);
+            return;
+          }
+          if (++tries >= 10) {
+            var nowFollow = uid ? document.querySelector('[data-testid="' + uid + '-follow"]') : null;
+            if (nowFollow) { resolve(true); return; }
+            reject(new Error('未找到取消关注确认选项，请刷新个人主页后重试'));
+            return;
+          }
+          setTimeout(pollConfirm, 120);
+        }
+        setTimeout(pollConfirm, 100);
       } catch (e) {
         reject(e);
       }
     });
+  }
+
+  // Prefer the native GraphQL friendship mutation (works for both follow and unfollow and reports
+  // real GraphQL errors). Fall back to the page's own button only when no query id is known yet.
+  function doFollowNative(userId, want) {
+    var uid = String(userId || '');
+    if (!uid) return Promise.reject(new Error('缺少用户 ID'));
+    var op = want ? 'CreateFriendship' : 'DestroyFriendship';
+    if (getQueryId(op)) {
+      var fv = templateVars(op) || {};
+      fv.user_id = uid;
+      return doMutate(op, fv);
+    }
+    return doFollowPage(uid, want);
   }
 
   function doLoadMore(op, tag) {
@@ -908,7 +1053,7 @@
       if (!cur) return Promise.reject(new Error('没有更多内容了'));
       var b = JSON.parse(JSON.stringify(META.lastSearchBody));
       b.variables.cursor = cur;
-      return doRead('SearchTimeline', b.variables, { append: true });
+      return doRead('SearchTimeline', b.variables, { append: true, tag: tag || '' });
     }
     return Promise.reject(new Error('不支持的加载更多'));
   }
@@ -982,9 +1127,9 @@
         META.lastSearchBody = { variables: sv };
         finish(doRead('SearchTimeline', sv, { append: false }), false);
       } else if (method === 'refreshHome') {
-        finish(doRefreshHome(txId), false);
+        finish(doRefreshHome(txId, args.op || ''), false);
       } else if (method === 'loadMoreHome') {
-        finish(doLoadMoreHome(txId), false);
+        finish(doLoadMoreHome(txId, args.cursor || '', args.op || ''), false);
       } else if (method === 'loadMore') {
         finish(doLoadMore(String(args.op || ''), txId), false);
       } else if (method === 'userTweets') {
@@ -992,7 +1137,7 @@
       } else if (method === 'profile') {
         finish(doUserByScreenName(args.screenName, args.tag || txId), false);
       } else if (method === 'follow') {
-        finish(doFollowPage(String(args.userId || ''), !!args.want), false);
+        finish(doFollowNative(String(args.userId || ''), !!args.want), false);
       } else {
         b1('onAction', JSON.stringify({ txId: txId, ok: false, method: method, error: '未知操作' }));
       }

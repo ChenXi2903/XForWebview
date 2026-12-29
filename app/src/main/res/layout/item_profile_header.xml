@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/xfw_bg"
+    android:background="?attr/xfwBg"
     android:orientation="vertical">
 
     <FrameLayout
@@ -12,15 +12,21 @@
         <ImageView
             android:id="@+id/ivProfileBanner"
             android:layout_width="match_parent"
-            android:layout_height="144dp"
-            android:background="@color/xfw_surface_high"
+            android:layout_height="146dp"
+            android:background="?attr/xfwSurfaceHigh"
             android:contentDescription="@null"
             android:scaleType="centerCrop" />
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="146dp"
+            android:background="@drawable/bg_banner_scrim"
+            android:importantForAccessibility="no" />
+
         <ImageView
             android:id="@+id/ivProfileAvatar"
-            android:layout_width="88dp"
-            android:layout_height="88dp"
+            android:layout_width="86dp"
+            android:layout_height="86dp"
             android:layout_gravity="bottom|start"
             android:layout_marginStart="16dp"
             android:background="@drawable/bg_circle_surface"
@@ -84,7 +90,7 @@
         <TextView
             android:id="@+id/btnProfileDm"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill_input"
             android:gravity="center"
@@ -99,7 +105,7 @@
         <TextView
             android:id="@+id/btnProfileFollow"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="38dp"
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill_blue"
             android:gravity="center"
@@ -159,58 +165,117 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal"
         android:paddingStart="16dp"
         android:paddingEnd="16dp">
 
         <TextView
             android:id="@+id/tvProfileFollowing"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_input"
+            android:gravity="center"
             android:text=""
-            android:textColor="@color/xfw_text_dim"
-            android:textSize="14sp" />
+            android:textColor="@color/xfw_text"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/tvProfileFollowers"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_input"
+            android:gravity="center"
             android:text=""
-            android:textColor="@color/xfw_text_dim"
-            android:textSize="14sp" />
+            android:textColor="@color/xfw_text"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/tvProfileWebsite"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/bg_pill_input"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
         android:text=""
-        android:textColor="@color/xfw_blue"
-        android:textSize="14sp"
+        android:textColor="?attr/xfwAccent"
+        android:textSize="13sp"
         android:visibility="gone" />
 
-    <TextView
-        android:id="@+id/tvProfileTweetsHeader"
+    <LinearLayout
+        android:id="@+id/profileTabs"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
+        android:orientation="horizontal"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
-        android:paddingBottom="10dp"
-        android:text="帖子"
-        android:textColor="@color/xfw_text"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:id="@+id/tabProfilePosts"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_blue"
+            android:gravity="center"
+            android:text="帖子"
+            android:textColor="@color/xfw_white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabProfileReplies"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_input"
+            android:gravity="center"
+            android:text="回复"
+            android:textColor="@color/xfw_text_dim"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tabProfileMedia"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_input"
+            android:gravity="center"
+            android:text="媒体"
+            android:textColor="@color/xfw_text_dim"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tabProfileLikes"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_pill_input"
+            android:gravity="center"
+            android:text="喜欢"
+            android:textColor="@color/xfw_text_dim"
+            android:textSize="13sp" />
+    </LinearLayout>
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/xfw_border" />
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:background="?attr/xfwBorder" />
 </LinearLayout>

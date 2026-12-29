@@ -46,7 +46,16 @@ public class OfflineStore {
     }
 
     public OfflineStore(Context c) {
-        file = new File(c.getApplicationContext().getFilesDir(), "offline_cache.json");
+        this(c, "offline_cache.json");
+    }
+
+    private OfflineStore(Context c, String fileName) {
+        file = new File(c.getApplicationContext().getFilesDir(), fileName);
+    }
+
+    /** 独立的手动缓存空间（manual_cache.json），与默认离线缓存互不覆盖、互不清理。 */
+    public static OfflineStore manual(Context c) {
+        return new OfflineStore(c, "manual_cache.json");
     }
 
     public synchronized boolean exists() {
@@ -66,6 +75,7 @@ public class OfflineStore {
                     if (t != null) data.tweets.add(Tweet.fromJson(t));
                 }
             }
+            data.tweets = TweetDedupe.dedupe(TweetDedupe.dropLegacyRetweets(data.tweets));
             JSONObject saved = o.optJSONObject("savedAt");
             if (saved != null) {
                 java.util.Iterator<String> si = saved.keys();
@@ -95,6 +105,7 @@ public class OfflineStore {
                             if (r != null) det.replies.add(Tweet.fromJson(r));
                         }
                     }
+                    det.replies = TweetDedupe.dedupe(TweetDedupe.dropLegacyRetweets(det.replies));
                     data.details.put(key, det);
                 }
             }
@@ -108,7 +119,7 @@ public class OfflineStore {
             JSONObject o = new JSONObject();
             o.put("ts", data.ts > 0 ? data.ts : System.currentTimeMillis());
             JSONArray arr = new JSONArray();
-            for (Tweet t : data.tweets) {
+            for (Tweet t : TweetDedupe.dedupe(data.tweets)) {
                 if (t != null) arr.put(t.toJson());
             }
             o.put("tweets", arr);
@@ -129,7 +140,7 @@ public class OfflineStore {
                 d.put("ts", det.ts);
                 d.put("complete", det.complete);
                 JSONArray rs = new JSONArray();
-                for (Tweet r : det.replies) {
+                for (Tweet r : TweetDedupe.dedupe(det.replies)) {
                     if (r != null) rs.put(r.toJson());
                 }
                 d.put("replies", rs);

@@ -3,7 +3,7 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/xfw_bg">
+    android:background="?attr/xfwBg">
 
     <!-- 后台数据引擎：全尺寸但绘制在原生外壳之下，网页仍按正常手机视口布局 -->
     <WebView
@@ -17,14 +17,14 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:background="@color/xfw_bg">
+        android:background="?attr/xfwBg">
 
         <!-- 顶部栏 -->
         <FrameLayout
             android:id="@+id/topBar"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:background="@color/xfw_bg">
+            android:background="?attr/xfwBg">
 
             <LinearLayout
                 android:id="@+id/topBarTitleBox"
@@ -98,6 +98,45 @@
             </LinearLayout>
         </FrameLayout>
 
+        <!-- 主页双时间线切换：正在关注 / 向你推荐 -->
+        <LinearLayout
+            android:id="@+id/homeTabBar"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:background="?attr/xfwBg"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnHomeFollowing"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_input"
+                android:gravity="center"
+                android:text="@string/home_tab_following"
+                android:textColor="@color/xfw_text_dim"
+                android:textSize="13sp" />
+
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/btnHomeForYou"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_input"
+                android:gravity="center"
+                android:text="@string/home_tab_foryou"
+                android:textColor="@color/xfw_text_dim"
+                android:textSize="13sp" />
+        </LinearLayout>
+
         <!-- 页面容器 -->
         <FrameLayout
             android:id="@+id/tabContainer"
@@ -131,22 +170,26 @@
                 android:visibility="gone">
 
                 <ImageView
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:alpha="0.5"
-                    android:src="@drawable/ic_x_logo"
-                    android:contentDescription="@null" />
+                    android:id="@+id/ivFeedEmptyLogo"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_icon_round"
+                    android:contentDescription="@null"
+                    android:padding="11dp"
+                    android:src="@drawable/ic_x_logo" />
 
                 <TextView
+                    android:id="@+id/tvFeedEmptyTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
+                    android:layout_marginTop="16dp"
                     android:text="@string/feed_empty_title"
                     android:textColor="@color/xfw_text"
-                    android:textSize="18sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvFeedEmptyDesc"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -156,12 +199,63 @@
                     android:textColor="@color/xfw_text_dim"
                     android:textSize="13sp" />
 
+                <!-- 圆角骨架屏（首屏加载时显示，替代空洞转圈） -->
+                <LinearLayout
+                    android:id="@+id/feedSkeleton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_feed_card"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                            <View android:layout_width="38dp" android:layout_height="38dp" android:background="@drawable/bg_circle_surface" />
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:layout_weight="1" android:orientation="vertical">
+                                <View android:layout_width="96dp" android:layout_height="12dp" android:background="@drawable/bg_skel_line" />
+                                <View android:layout_width="64dp" android:layout_height="10dp" android:layout_marginTop="7dp" android:background="@drawable/bg_skel_line" />
+                            </LinearLayout>
+                        </LinearLayout>
+                        <View android:layout_width="match_parent" android:layout_height="12dp" android:layout_marginStart="48dp" android:layout_marginTop="12dp" android:background="@drawable/bg_skel_line" />
+                        <View android:layout_width="220dp" android:layout_height="12dp" android:layout_marginStart="48dp" android:layout_marginTop="8dp" android:background="@drawable/bg_skel_line" />
+                        <View android:layout_width="match_parent" android:layout_height="110dp" android:layout_marginStart="48dp" android:layout_marginTop="12dp" android:background="@drawable/bg_round14" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_feed_card"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                            <View android:layout_width="38dp" android:layout_height="38dp" android:background="@drawable/bg_circle_surface" />
+                            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:layout_weight="1" android:orientation="vertical">
+                                <View android:layout_width="120dp" android:layout_height="12dp" android:background="@drawable/bg_skel_line" />
+                                <View android:layout_width="76dp" android:layout_height="10dp" android:layout_marginTop="7dp" android:background="@drawable/bg_skel_line" />
+                            </LinearLayout>
+                        </LinearLayout>
+                        <View android:layout_width="match_parent" android:layout_height="12dp" android:layout_marginStart="48dp" android:layout_marginTop="12dp" android:background="@drawable/bg_skel_line" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <ProgressBar
                     android:id="@+id/feedLoadingBar"
                     android:layout_width="28dp"
                     android:layout_height="28dp"
                     android:layout_marginTop="20dp"
-                    android:indeterminateTint="@color/xfw_blue" />
+                    android:indeterminateTint="?attr/xfwAccent" />
 
                 <TextView
                     android:id="@+id/tvFeedStatus"
@@ -239,6 +333,23 @@
                 </LinearLayout>
 
                 <HorizontalScrollView
+                    android:id="@+id/searchChipsScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:scrollbars="none"
+                    android:overScrollMode="never">
+
+                    <LinearLayout
+                        android:id="@+id/searchChips"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="6dp" />
+                </HorizontalScrollView>
+
+                <HorizontalScrollView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:scrollbars="none"
@@ -279,166 +390,16 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- 底部导航：圆角悬浮栏，仍占布局位置不遮挡内容 -->
-        <LinearLayout
+        <!-- 底部导航：液态玻璃 Dock，仍占布局位置不遮挡内容 -->
+        <com.xfw.webview.ui.LiquidDockView
             android:id="@+id/bottomNav"
             android:layout_width="match_parent"
-            android:layout_height="58dp"
+            android:layout_height="64dp"
             android:layout_marginStart="14dp"
             android:layout_marginEnd="14dp"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_nav_bar"
-            android:clipToOutline="true"
-            android:elevation="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="4dp">
-
-            <FrameLayout
-                android:id="@+id/navHome"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_nav_unselected"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/iconNavHome"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_home"
-                    android:contentDescription="@string/tab_home" />
-
-                <View
-                    android:id="@+id/dotNavHome"
-                    android:layout_width="4dp"
-                    android:layout_height="4dp"
-                    android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="5dp"
-                    android:background="@color/xfw_blue" />
-            </FrameLayout>
-
-            <FrameLayout
-                android:id="@+id/navSearch"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_nav_unselected"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/iconNavSearch"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_search"
-                    android:contentDescription="@string/tab_search" />
-
-                <View
-                    android:id="@+id/dotNavSearch"
-                    android:layout_width="4dp"
-                    android:layout_height="4dp"
-                    android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="5dp"
-                    android:background="@color/xfw_blue"
-                    android:visibility="invisible" />
-            </FrameLayout>
-
-            <FrameLayout
-                android:id="@+id/navNotifications"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_nav_unselected"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/iconNavNotifications"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_bell"
-                    android:contentDescription="@string/tab_notifications" />
-
-                <View
-                    android:id="@+id/dotNavNotifications"
-                    android:layout_width="4dp"
-                    android:layout_height="4dp"
-                    android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="5dp"
-                    android:background="@color/xfw_blue"
-                    android:visibility="invisible" />
-            </FrameLayout>
-
-            <FrameLayout
-                android:id="@+id/navMessages"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_nav_unselected"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/iconNavMessages"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_mail"
-                    android:contentDescription="@string/tab_messages" />
-
-                <View
-                    android:id="@+id/dotNavMessages"
-                    android:layout_width="4dp"
-                    android:layout_height="4dp"
-                    android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="5dp"
-                    android:background="@color/xfw_blue"
-                    android:visibility="invisible" />
-            </FrameLayout>
-
-            <FrameLayout
-                android:id="@+id/navProfile"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_nav_unselected"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/iconNavProfile"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
-                    android:src="@drawable/ic_person"
-                    android:contentDescription="@string/tab_profile" />
-
-                <View
-                    android:id="@+id/dotNavProfile"
-                    android:layout_width="4dp"
-                    android:layout_height="4dp"
-                    android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="5dp"
-                    android:background="@color/xfw_blue"
-                    android:visibility="invisible" />
-            </FrameLayout>
-        </LinearLayout>
+            android:contentDescription="底部导航栏" />
     </LinearLayout>
 
     <!-- ============ 前台 WebView 覆盖层（登录 / 完整WebView模式 / 复用网页的分栏） ============ -->
@@ -446,7 +407,7 @@
         android:id="@+id/webOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/xfw_bg"
+        android:background="?attr/xfwBg"
         android:visibility="gone">
 
         <WebView
@@ -459,7 +420,7 @@
             android:layout_width="32dp"
             android:layout_height="32dp"
             android:layout_gravity="center"
-            android:indeterminateTint="@color/xfw_blue"
+            android:indeterminateTint="?attr/xfwAccent"
             android:visibility="gone" />
 
         <!-- 登录页顶部提示条 -->
@@ -498,7 +459,7 @@
             android:id="@+id/overlayErrorBox"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/xfw_bg"
+            android:background="?attr/xfwBg"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="32dp"
@@ -551,5 +512,13 @@
             android:contentDescription="设置"
             android:visibility="gone" />
     </FrameLayout>
+
+    <include
+        layout="@layout/view_back_to_top"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="94dp" />
 
 </FrameLayout>

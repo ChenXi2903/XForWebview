@@ -217,6 +217,7 @@ public class TranslationService {
         }
         if (!userInitiated && (isAutoBackoff(t.id) || isAutoPausedGlobally())) {
             t.translating = false;
+            if (cb != null) main.post(() -> cb.onResult(false, null, null, "自动翻译暂时不可用"));
             return;
         }
         final String id = t.id;

@@ -24,10 +24,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Durable bounded queue for experimental offline interactions.
- * Only "like" and "reply" are queued. Likes for the same tweet are coalesced; replies are kept in
- * order. Queue is capped at Prefs.OFFLINE_ACTION_QUEUE_MAX (50) and flushed sequentially once the
- * app is online and the background engine is ready.
+ * Durable bounded queue for offline interactions.
+ * "like", "bookmark" and "reply" are queued. Likes/bookmarks for the same tweet are coalesced;
+ * replies are kept in order. Queue is capped at Prefs.OFFLINE_ACTION_QUEUE_MAX (50) and flushed
+ * sequentially once the app is online and the background engine is ready.
  */
 public class OfflineActionQueue {
     private static final String FILE_NAME = "offline_actions.json";
@@ -36,9 +36,9 @@ public class OfflineActionQueue {
     private static ConnectivityManager.NetworkCallback networkCallback;
 
     public static class Action {
-        public String type = "";       // like | reply
+        public String type = "";       // like | bookmark | reply
         public String tweetId = "";
-        public boolean want = true;    // like
+        public boolean want = true;    // like/bookmark
         public String text = "";       // reply
         public String localId = "";    // optimistic reply id
         public long ts = 0;
@@ -61,7 +61,8 @@ public class OfflineActionQueue {
                 a.text = o.optString("text", "");
                 a.localId = o.optString("localId", "");
                 a.ts = o.optLong("ts", 0);
-                if (!a.tweetId.isEmpty() && ("like".equals(a.type) || "reply".equals(a.type))) out.add(a);
+                if (!a.tweetId.isEmpty() && ("like".equals(a.type) || "bookmark".equals(a.type)
+                        || "reply".equals(a.type))) out.add(a);
             }
         } catch (Throwable ignored) {}
         return out;
@@ -103,11 +104,19 @@ public class OfflineActionQueue {
 
     /** @return true if queued (or coalesced into an existing queued like). */
     public static synchronized boolean enqueueLike(Context c, String tweetId, boolean want) {
+        return enqueueToggle(c, "like", tweetId, want);
+    }
+
+    public static synchronized boolean enqueueBookmark(Context c, String tweetId, boolean want) {
+        return enqueueToggle(c, "bookmark", tweetId, want);
+    }
+
+    private static synchronized boolean enqueueToggle(Context c, String type, String tweetId, boolean want) {
         if (tweetId == null || tweetId.trim().isEmpty()) return false;
         List<Action> list = load(c);
         for (int i = list.size() - 1; i >= 0; i--) {
             Action a = list.get(i);
-            if ("like".equals(a.type) && tweetId.equals(a.tweetId)) {
+            if (type.equals(a.type) && tweetId.equals(a.tweetId)) {
                 a.want = want;
                 a.ts = System.currentTimeMillis();
                 save(c, list);
@@ -116,7 +125,7 @@ public class OfflineActionQueue {
         }
         if (list.size() >= Prefs.OFFLINE_ACTION_QUEUE_MAX) return false;
         Action a = new Action();
-        a.type = "like";
+        a.type = type;
         a.tweetId = tweetId;
         a.want = want;
         a.ts = System.currentTimeMillis();
@@ -236,6 +245,8 @@ public class OfflineActionQueue {
         });
         if ("like".equals(a.type)) {
             engine.like(a.tweetId, a.want, cb);
+        } else if ("bookmark".equals(a.type)) {
+            engine.bookmark(a.tweetId, a.want, cb);
         } else if ("reply".equals(a.type)) {
             engine.reply(a.tweetId, a.text, cb);
         } else {
@@ -254,7 +265,7 @@ public class OfflineActionQueue {
             if (b == null || !target.type.equals(b.type) || !target.tweetId.equals(b.tweetId)) continue;
             if ("reply".equals(target.type)) {
                 if (target.localId.equals(b.localId)) return i;
-            } else if ("like".equals(target.type)) {
+            } else if ("like".equals(target.type) || "bookmark".equals(target.type)) {
                 if (target.want == b.want) return i;
             }
         }

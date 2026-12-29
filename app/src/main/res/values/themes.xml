@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.XFW" parent="Theme.AppCompat.NoActionBar">
+    <style name="XfwWindowAnim" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/activity_open</item>
+        <item name="android:activityOpenExitAnimation">@anim/activity_hold</item>
+        <item name="android:activityCloseEnterAnimation">@anim/activity_hold</item>
+        <item name="android:activityCloseExitAnimation">@anim/activity_close</item>
+    </style>
+
+    <!-- 基础主题：X 蓝 + AMOLED 纯黑 -->
+    <style name="Theme.XFW.Base" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@color/xfw_bg</item>
         <item name="android:colorBackground">@color/xfw_bg</item>
         <item name="colorPrimary">@color/xfw_blue</item>
@@ -11,9 +19,126 @@
         <item name="android:statusBarColor">@color/xfw_bg</item>
         <item name="android:navigationBarColor">@color/xfw_bg</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowAnimationStyle">@style/XfwWindowAnim</item>
+        <item name="xfwAccent">#FF1D9BF0</item>
+        <item name="xfwAccentSoft">#FF163A55</item>
+        <item name="xfwBg">#FF000000</item>
+        <item name="xfwSurface">#FF16181C</item>
+        <item name="xfwSurfaceHigh">#FF1E2024</item>
+        <item name="xfwBorder">#FF2F3336</item>
+    </style>
+
+    <style name="Theme.XFW" parent="Theme.XFW.Base" />
+
+    <style name="Theme.XFW.Blue" parent="Theme.XFW.Base" />
+
+    <style name="Theme.XFW.Ice" parent="Theme.XFW.Base">
+        <item name="android:windowBackground">@color/xfw_bg</item>
+        <item name="android:colorBackground">@color/xfw_bg</item>
+        <item name="colorPrimary">#FF5CC8FF</item>
+        <item name="colorAccent">#FF5CC8FF</item>
+        <item name="android:statusBarColor">@color/xfw_bg</item>
+        <item name="android:navigationBarColor">@color/xfw_bg</item>
+        <item name="xfwAccent">#FF5CC8FF</item>
+        <item name="xfwAccentSoft">#FF15384C</item>
+    </style>
+
+    <style name="Theme.XFW.Violet" parent="Theme.XFW.Base">
+        <item name="android:windowBackground">@color/xfw_bg</item>
+        <item name="android:colorBackground">@color/xfw_bg</item>
+        <item name="colorPrimary">#FFA78BFA</item>
+        <item name="colorAccent">#FFA78BFA</item>
+        <item name="android:statusBarColor">@color/xfw_bg</item>
+        <item name="android:navigationBarColor">@color/xfw_bg</item>
+        <item name="xfwAccent">#FFA78BFA</item>
+        <item name="xfwAccentSoft">#FF2C2547</item>
+    </style>
+
+    <style name="Theme.XFW.Orange" parent="Theme.XFW.Base">
+        <item name="android:windowBackground">@color/xfw_bg</item>
+        <item name="android:colorBackground">@color/xfw_bg</item>
+        <item name="colorPrimary">#FFFFA45E</item>
+        <item name="colorAccent">#FFFFA45E</item>
+        <item name="android:statusBarColor">@color/xfw_bg</item>
+        <item name="android:navigationBarColor">@color/xfw_bg</item>
+        <item name="xfwAccent">#FFFFA45E</item>
+        <item name="xfwAccentSoft">#FF3A2417</item>
+    </style>
+
+    <style name="Theme.XFW.Green" parent="Theme.XFW.Base">
+        <item name="android:windowBackground">@color/xfw_bg</item>
+        <item name="android:colorBackground">@color/xfw_bg</item>
+        <item name="colorPrimary">#FF6FE3A1</item>
+        <item name="colorAccent">#FF6FE3A1</item>
+        <item name="android:statusBarColor">@color/xfw_bg</item>
+        <item name="android:navigationBarColor">@color/xfw_bg</item>
+        <item name="xfwAccent">#FF6FE3A1</item>
+        <item name="xfwAccentSoft">#FF173829</item>
+    </style>
+
+    <style name="Theme.XFW.Blue.Grey" parent="Theme.XFW.Blue">
+        <item name="android:windowBackground">#FF0B0F14</item>
+        <item name="android:colorBackground">#FF0B0F14</item>
+        <item name="android:statusBarColor">#FF0B0F14</item>
+        <item name="android:navigationBarColor">#FF0B0F14</item>
+        <item name="xfwBg">#FF0B0F14</item>
+        <item name="xfwSurface">#FF151A21</item>
+        <item name="xfwSurfaceHigh">#FF1E252E</item>
+        <item name="xfwBorder">#FF2A323D</item>
+    </style>
+
+    <style name="Theme.XFW.Ice.Grey" parent="Theme.XFW.Ice">
+        <item name="android:windowBackground">#FF0B0F14</item>
+        <item name="android:colorBackground">#FF0B0F14</item>
+        <item name="android:statusBarColor">#FF0B0F14</item>
+        <item name="android:navigationBarColor">#FF0B0F14</item>
+        <item name="xfwBg">#FF0B0F14</item>
+        <item name="xfwSurface">#FF151A21</item>
+        <item name="xfwSurfaceHigh">#FF1E252E</item>
+        <item name="xfwBorder">#FF2A323D</item>
+    </style>
+
+    <style name="Theme.XFW.Violet.Grey" parent="Theme.XFW.Violet">
+        <item name="android:windowBackground">#FF0B0F14</item>
+        <item name="android:colorBackground">#FF0B0F14</item>
+        <item name="android:statusBarColor">#FF0B0F14</item>
+        <item name="android:navigationBarColor">#FF0B0F14</item>
+        <item name="xfwBg">#FF0B0F14</item>
+        <item name="xfwSurface">#FF151A21</item>
+        <item name="xfwSurfaceHigh">#FF1E252E</item>
+        <item name="xfwBorder">#FF2A323D</item>
+    </style>
+
+    <style name="Theme.XFW.Orange.Grey" parent="Theme.XFW.Orange">
+        <item name="android:windowBackground">#FF0B0F14</item>
+        <item name="android:colorBackground">#FF0B0F14</item>
+        <item name="android:statusBarColor">#FF0B0F14</item>
+        <item name="android:navigationBarColor">#FF0B0F14</item>
+        <item name="xfwBg">#FF0B0F14</item>
+        <item name="xfwSurface">#FF151A21</item>
+        <item name="xfwSurfaceHigh">#FF1E252E</item>
+        <item name="xfwBorder">#FF2A323D</item>
+    </style>
+
+    <style name="Theme.XFW.Green.Grey" parent="Theme.XFW.Green">
+        <item name="android:windowBackground">#FF0B0F14</item>
+        <item name="android:colorBackground">#FF0B0F14</item>
+        <item name="android:statusBarColor">#FF0B0F14</item>
+        <item name="android:navigationBarColor">#FF0B0F14</item>
+        <item name="xfwBg">#FF0B0F14</item>
+        <item name="xfwSurface">#FF151A21</item>
+        <item name="xfwSurfaceHigh">#FF1E252E</item>
+        <item name="xfwBorder">#FF2A323D</item>
     </style>
 
     <style name="Theme.XFW.Translucent" parent="Theme.AppCompat.NoActionBar">
+        <item name="xfwAccent">@color/xfw_blue</item>
+        <item name="xfwAccentSoft">@color/xfw_blue_dim</item>
+        <item name="xfwBg">@color/xfw_bg</item>
+        <item name="xfwSurface">@color/xfw_surface</item>
+        <item name="xfwSurfaceHigh">@color/xfw_surface_high</item>
+        <item name="xfwBorder">@color/xfw_border</item>
+
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowContentOverlay">@null</item>
@@ -25,6 +150,13 @@
     </style>
 
     <style name="XfwDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="xfwAccent">@color/xfw_blue</item>
+        <item name="xfwAccentSoft">@color/xfw_blue_dim</item>
+        <item name="xfwBg">@color/xfw_bg</item>
+        <item name="xfwSurface">@color/xfw_surface</item>
+        <item name="xfwSurfaceHigh">@color/xfw_surface_high</item>
+        <item name="xfwBorder">@color/xfw_border</item>
+
         <item name="android:windowBackground">@color/xfw_surface</item>
         <item name="colorAccent">@color/xfw_blue</item>
         <item name="android:textColorPrimary">@color/xfw_text</item>

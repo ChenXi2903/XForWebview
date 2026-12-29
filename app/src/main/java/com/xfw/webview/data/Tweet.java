@@ -29,6 +29,9 @@ public class Tweet {
     public String conversationId = "";
     public String entryId = "";
     public String lang = "";
+    // Retweet attribution: the original tweet is stored under its own id; these keep who reposted it.
+    public String retweetedBy = "";
+    public String retweetedByName = "";
     public boolean isUser = false;
     // Extended profile fields (filled for user results / native profile screen)
     public String banner = "";
@@ -59,6 +62,8 @@ public class Tweet {
             public String url = "";
             public String label = "";
             public long bitrate = 0;
+            public int width = 0;
+            public int height = 0;
 
             public static Variant fromJson(JSONObject o) {
                 Variant v = new Variant();
@@ -66,6 +71,8 @@ public class Tweet {
                 v.url = o.optString("url", "");
                 v.label = o.optString("label", "");
                 v.bitrate = o.optLong("bitrate", 0);
+                v.width = o.optInt("width", 0);
+                v.height = o.optInt("height", 0);
                 return v;
             }
 
@@ -75,6 +82,8 @@ public class Tweet {
                     o.put("url", url);
                     o.put("label", label);
                     o.put("bitrate", bitrate);
+                    if (width > 0) o.put("width", width);
+                    if (height > 0) o.put("height", height);
                 } catch (Exception ignored) {}
                 return o;
             }
@@ -142,6 +151,8 @@ public class Tweet {
         t.conversationId = o.optString("conversationId", "");
         t.entryId = o.optString("entryId", "");
         t.lang = o.optString("lang", "");
+        t.retweetedBy = o.optString("retweetedBy", "");
+        t.retweetedByName = o.optString("retweetedByName", "");
         t.isUser = o.optBoolean("isUser", false);
         t.banner = o.optString("banner", "");
         t.bio = o.optString("bio", "");
@@ -191,6 +202,8 @@ public class Tweet {
             o.put("conversationId", conversationId);
             o.put("entryId", entryId);
             o.put("lang", lang);
+            if (retweetedBy != null && !retweetedBy.isEmpty()) o.put("retweetedBy", retweetedBy);
+            if (retweetedByName != null && !retweetedByName.isEmpty()) o.put("retweetedByName", retweetedByName);
             if (isUser) o.put("isUser", true);
             if (banner != null && !banner.isEmpty()) o.put("banner", banner);
             if (bio != null && !bio.isEmpty()) o.put("bio", bio);

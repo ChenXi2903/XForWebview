@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.xfw.webview.util.LogBus;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -21,22 +23,15 @@ import java.util.List;
  * relaunching the app shows the previous posts immediately (no blank screen).
  */
 public class FeedStore {
-    /** 主页缓存预算：默认媒体帖 5 分、纯文本帖 1 分，满 420 分删最旧 40 条；可通过高级参数调整。 */
+    /** 主页缓存预算：文本 1 分、图片 2 分、视频 5 分、图片+视频混合 6 分；满 420 分删最旧 40 条。 */
     public static final int HOME_DELETE_BATCH = 40;
     private static final int MAX_CACHED_DETAILS = 40;
     private final Prefs prefs;
 
-    private static boolean hasMedia(Tweet t) {
-        if (t == null) return false;
-        if (t.media != null && !t.media.isEmpty()) return true;
-        if (t.quoted != null && t.quoted.media != null && !t.quoted.media.isEmpty()) return true;
-        return false;
-    }
-
-    /** 图文/媒体帖按设置计分（默认 5 分），纯文本帖按设置计分（默认 1 分）。 */
+    /** 文本 1 分 / 图片 2 分 / 视频 5 分 / 图片+视频混合 6 分，与离线缓存共用同一口径。 */
     public int tweetScore(Tweet t) {
         if (t == null) return 0;
-        return hasMedia(t) ? prefs.homeScoreMedia() : prefs.homeScoreText();
+        return PostScoring.scoreOf(t);
     }
 
     public int totalScore(List<Tweet> tweets) {
@@ -64,15 +59,67 @@ public class FeedStore {
         return removed;
     }
 
-    private final File feedFile;
+    private final File dir;
     private final File detailFile;
     private final Handler io = new Handler(Looper.getMainLooper());
 
     public FeedStore(Context c) {
         prefs = new Prefs(c);
-        File dir = c.getApplicationContext().getFilesDir();
-        feedFile = new File(dir, "feed_cache.json");
+        dir = c.getApplicationContext().getFilesDir();
         detailFile = new File(dir, "detail_cache.json");
+        migrateLegacyHomeCache();
+    }
+
+    /**
+     * Before the two-tab home feed, feed_cache.json was the single HomeTimeline (For You)
+     * cache. On upgrade, move it to feed_cache_foryou.json only when the new tab preference
+     * has never been written, so an existing new-version cache is never reclassified.
+     */
+    private synchronized void migrateLegacyHomeCache() {
+        if (prefs.feedTabsMigrated() || prefs.hasHomeTimelineTab()) return;
+        try {
+            File legacy = new File(dir, "feed_cache.json");
+            File foryou = new File(dir, "feed_cache_foryou.json");
+            if (!foryou.exists() && legacy.exists() && legacy.length() > 0) {
+                File parent = foryou.getParentFile();
+                if (parent != null && !parent.exists()) //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                boolean moved = legacy.renameTo(foryou);
+                if (!moved) {
+                    // Fallback copy if rename is unavailable.
+                    byte[] raw = readBytes(legacy);
+                    if (raw != null && raw.length > 0) {
+                        FileOutputStream out = new FileOutputStream(foryou);
+                        try { out.write(raw); } finally { out.close(); }
+                        //noinspection ResultOfMethodCallIgnored
+                        legacy.delete();
+                    }
+                }
+                LogBus.add("feed cache migrated: legacy feed_cache.json -> feed_cache_foryou.json");
+            }
+        } catch (Throwable t) {
+            LogBus.add("feed cache migration skipped: " + t);
+        } finally {
+            prefs.setFeedTabsMigrated(true);
+        }
+    }
+
+    private static byte[] readBytes(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
+            return bos.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 两份主页缓存按时间线分开存：follow = 正在关注（沿用旧 feed_cache.json），foryou = 向你推荐。 */
+    private File feedFile(String timelineKey) {
+        if ("foryou".equals(timelineKey)) return new File(dir, "feed_cache_foryou.json");
+        return new File(dir, "feed_cache.json");
     }
 
     public static class FeedCache {
@@ -88,10 +135,15 @@ public class FeedStore {
     }
 
     public synchronized FeedCache loadFeed() {
+        return loadFeed("follow");
+    }
+
+    public synchronized FeedCache loadFeed(String timelineKey) {
         FeedCache fc = new FeedCache();
         try {
-            if (!feedFile.exists()) return fc;
-            String raw = read(feedFile);
+            File f = feedFile(timelineKey);
+            if (!f.exists()) return fc;
+            String raw = read(f);
             JSONObject o = new JSONObject(raw);
             fc.ts = o.optLong("ts", 0);
             JSONArray arr = o.optJSONArray("tweets");
@@ -101,26 +153,33 @@ public class FeedStore {
                     if (t != null) fc.tweets.add(Tweet.fromJson(t));
                 }
             }
+            // Old cache files may contain duplicates from previous versions; sanitize on read.
+            fc.tweets = TweetDedupe.dedupe(TweetDedupe.dropLegacyRetweets(fc.tweets));
         } catch (Exception ignored) {}
         return fc;
     }
 
     public synchronized void saveFeed(List<Tweet> tweets) {
+        saveFeed(tweets, "follow");
+    }
+
+    public synchronized void saveFeed(List<Tweet> tweets, String timelineKey) {
         try {
             JSONObject o = new JSONObject();
             o.put("ts", System.currentTimeMillis());
             JSONArray arr = new JSONArray();
-            if (tweets != null) {
-                for (int i = 0; i < tweets.size(); i++) arr.put(tweets.get(i).toJson());
-            }
+            List<Tweet> clean = TweetDedupe.dedupe(tweets);
+            for (int i = 0; i < clean.size(); i++) arr.put(clean.get(i).toJson());
             o.put("tweets", arr);
-            write(feedFile, o.toString());
+            write(feedFile(timelineKey), o.toString());
         } catch (Exception ignored) {}
     }
 
     public synchronized void clearFeed() {
         //noinspection ResultOfMethodCallIgnored
-        feedFile.delete();
+        feedFile("follow").delete();
+        //noinspection ResultOfMethodCallIgnored
+        feedFile("foryou").delete();
     }
 
     private JSONObject readDetails() {

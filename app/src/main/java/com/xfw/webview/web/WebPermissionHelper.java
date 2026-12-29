@@ -1,5 +1,6 @@
 package com.xfw.webview.web;
 
+import com.xfw.webview.util.XfwToast;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
@@ -158,7 +159,7 @@ public class WebPermissionHelper {
             LogBus.add("web permission denied by user from " + host);
             req.deny();
             clearPending();
-            Toast.makeText(activity, "已拒绝网页的媒体权限请求", Toast.LENGTH_SHORT).show();
+            XfwToast.show(activity, "已拒绝网页的媒体权限请求");
             if (permanentlyDenied && !activity.isFinishing()) {
                 new AlertDialog.Builder(activity, R.style.XfwDialog)
                         .setTitle("网页媒体权限未开启")

@@ -193,11 +193,8 @@ public class EngineController {
                 if (isAllowedEngineHost(host)) {
                     return false;
                 }
-                try {
-                    Intent i = new Intent(Intent.ACTION_VIEW, u);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(i);
-                } catch (Throwable ignored) {}
+                // Headless engine: block navigation instead of launching external apps/pages.
+                LogBus.add("engine blocked external nav: " + u);
                 return true;
             }
 
@@ -428,12 +425,45 @@ public class EngineController {
             if (cb != null) {
                 synchronized (txCallbacks) { txCallbacks.put(tx, cb); }
             }
-            String js = "window.XFW && window.XFW.nativeCall(" + JSONObject.quote(method) + "," + JSONObject.quote(a.toString()) + ")";
-            main.post(() -> {
-                if (web != null) web.evaluateJavascript(js, null);
-            });
+            final String js = "(function(){try{if(window.XFW&&typeof window.XFW.nativeCall==='function'){"
+                    + "window.XFW.nativeCall(" + JSONObject.quote(method) + "," + JSONObject.quote(a.toString()) + ");"
+                    + "return true;}}catch(e){}return false;})()";
+            final boolean[] finished = {false};
+            final long deadline = android.os.SystemClock.uptimeMillis() + 20000L;
+            final Runnable[] dispatch = new Runnable[1];
+            dispatch[0] = () -> {
+                if (finished[0]) return;
+                if (cb != null) {
+                    synchronized (txCallbacks) {
+                        if (!txCallbacks.containsKey(tx)) { finished[0] = true; return; }
+                    }
+                }
+                if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                    finished[0] = true;
+                    return;
+                }
+                if (web == null) {
+                    finished[0] = true;
+                    TxCallback pending;
+                    synchronized (txCallbacks) { pending = txCallbacks.remove(tx); }
+                    if (pending != null) pending.onResult(false, "后台引擎已关闭", method);
+                    return;
+                }
+                if (!hookReady) {
+                    // Page/hook still booting: keep the call pending until ready instead of sending
+                    // it into a window without window.XFW and losing it until the 20s timeout.
+                    main.postDelayed(dispatch[0], 200);
+                    return;
+                }
+                finished[0] = true;
+                main.post(() -> {
+                    if (web != null) web.evaluateJavascript(js, null);
+                });
+            };
+            main.post(dispatch[0]);
             if (cb != null) {
                 main.postDelayed(() -> {
+                    finished[0] = true;
                     TxCallback pending;
                     synchronized (txCallbacks) { pending = txCallbacks.remove(tx); }
                     if (pending != null) pending.onResult(false, "操作超时，后台引擎未响应", method);
@@ -447,11 +477,39 @@ public class EngineController {
     }
 
     public String refreshHome(TxCallback cb) {
-        return call("refreshHome", new JSONObject(), cb);
+        return refreshHome(null, cb);
+    }
+
+    /** op: "HomeTimeline"（向你推荐）或 "HomeLatestTimeline"（正在关注）；null 表示沿用页面自动探测。 */
+    public String refreshHome(String op, TxCallback cb) {
+        try {
+            JSONObject a = new JSONObject();
+            if (op != null && !op.isEmpty()) a.put("op", op);
+            return call("refreshHome", a, cb);
+        } catch (Exception e) {
+            if (cb != null) cb.onResult(false, String.valueOf(e), "refreshHome");
+            return "";
+        }
     }
 
     public String loadMoreHome(TxCallback cb) {
-        return call("loadMoreHome", new JSONObject(), cb);
+        return loadMoreHome(null, null, cb);
+    }
+
+    public String loadMoreHome(String cursor, TxCallback cb) {
+        return loadMoreHome(cursor, null, cb);
+    }
+
+    public String loadMoreHome(String cursor, String op, TxCallback cb) {
+        try {
+            JSONObject a = new JSONObject();
+            if (cursor != null && !cursor.isEmpty()) a.put("cursor", cursor);
+            if (op != null && !op.isEmpty()) a.put("op", op);
+            return call("loadMoreHome", a, cb);
+        } catch (Exception e) {
+            if (cb != null) cb.onResult(false, String.valueOf(e), "loadMoreHome");
+            return "";
+        }
     }
 
     public void fetchDetail(String id, String cursor, TxCallback cb) {
@@ -476,13 +534,14 @@ public class EngineController {
         }
     }
 
-    public void loadMoreSearch(TxCallback cb) {
+    public String loadMoreSearch(TxCallback cb) {
         try {
             JSONObject a = new JSONObject();
             a.put("op", "SearchTimeline");
-            call("loadMore", a, cb);
+            return call("loadMore", a, cb);
         } catch (Exception e) {
             if (cb != null) cb.onResult(false, String.valueOf(e), "loadMoreSearch");
+            return "";
         }
     }
 
@@ -564,8 +623,10 @@ public class EngineController {
     }
 
     public boolean hasQuery(String op) {
-        String q = queries.get(op);
-        return q != null && !q.isEmpty();
+        synchronized (scanLock) {
+            String q = queries.get(op);
+            return q != null && !q.isEmpty();
+        }
     }
 
     public void getProfileUrl(final java.util.function.Consumer<String> cb) {
@@ -640,8 +701,9 @@ public class EngineController {
                 }
             }
             if (changed) {
-                prefs.putQueries(new HashMap<>(queries));
-                final Map<String, String> snapshot = new HashMap<>(queries);
+                final Map<String, String> snapshot;
+                synchronized (scanLock) { snapshot = new HashMap<>(queries); }
+                prefs.putQueries(snapshot);
                 main.post(() -> { if (listener != null) listener.onQueriesChanged(snapshot); });
             }
         }

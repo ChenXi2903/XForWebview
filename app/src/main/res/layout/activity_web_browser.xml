@@ -83,7 +83,7 @@
         android:layout_width="match_parent"
         android:layout_height="2dp"
         android:max="100"
-        android:progressTint="@color/xfw_blue" />
+        android:progressTint="?attr/xfwAccent" />
 
     <WebView
         android:id="@+id/browserWebView"

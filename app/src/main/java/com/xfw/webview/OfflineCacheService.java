@@ -146,7 +146,16 @@ public class OfflineCacheService extends Service implements OfflineCacheManager.
         } catch (Throwable ignored) {}
         try {
             Method m = findMethod(b.getClass(), "setShortCriticalText", 1);
-            if (m != null) m.invoke(b, pct + "%");
+            if (m != null) {
+                String shortText = pct + "%";
+                if (manager != null && manager.isPaused()) {
+                    shortText = "暂停";
+                } else if (manager != null && manager.getPostTotal() > 0) {
+                    shortText = Math.min(manager.getPostDone(), manager.getPostTotal())
+                            + "/" + manager.getPostTotal();
+                }
+                m.invoke(b, shortText);
+            }
         } catch (Throwable ignored) {}
     }
 

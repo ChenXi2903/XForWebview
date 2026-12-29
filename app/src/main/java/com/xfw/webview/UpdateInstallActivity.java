@@ -1,5 +1,6 @@
 package com.xfw.webview;
 
+import com.xfw.webview.util.XfwToast;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -43,7 +44,7 @@ public class UpdateInstallActivity extends AppCompatActivity {
             if (fallback.exists() && fallback.length() > 0) apkPath = fallback.getAbsolutePath();
         }
         if (TextUtils.isEmpty(apkPath) || !new File(apkPath).exists()) {
-            Toast.makeText(this, "安装包不存在，请重新下载更新", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "安装包不存在，请重新下载更新");
             finish();
             return;
         }
@@ -72,7 +73,7 @@ public class UpdateInstallActivity extends AppCompatActivity {
             File apk = new File(apkPath);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !getPackageManager().canRequestPackageInstalls()) {
-                Toast.makeText(this, "请允许 XFW 安装未知应用后重试", Toast.LENGTH_LONG).show();
+                XfwToast.show(this, "请允许 XFW 安装未知应用后重试", Toast.LENGTH_LONG);
                 Intent allow = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
                 allow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -85,7 +86,7 @@ public class UpdateInstallActivity extends AppCompatActivity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(i);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法启动系统安装器：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            XfwToast.show(this, "无法启动系统安装器：" + t.getMessage(), Toast.LENGTH_LONG);
         }
     }
 }

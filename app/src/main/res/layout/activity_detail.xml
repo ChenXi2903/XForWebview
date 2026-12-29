@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/xfw_bg"
+    android:background="?attr/xfwBg"
     android:orientation="vertical">
 
     <LinearLayout
@@ -60,7 +60,7 @@
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/xfw_border" />
+        android:background="?attr/xfwBorder" />
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/detailRefresh"
@@ -80,7 +80,7 @@
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/xfw_border" />
+        android:background="?attr/xfwBorder" />
 
     <LinearLayout
         android:id="@+id/replyBar"

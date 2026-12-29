@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/xfwSurfaceHigh" />
+            <corners android:radius="12dp" />
+            <stroke android:width="1dp" android:color="?attr/xfwBorder" />
+        </shape>
+    </item>
+    <item
+        android:width="2dp"
+        android:gravity="start|center_vertical"
+        android:top="12dp"
+        android:bottom="12dp">
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/xfwAccent" />
+            <corners android:radius="1dp" />
+        </shape>
+    </item>
+</layer-list>

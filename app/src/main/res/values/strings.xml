@@ -5,6 +5,9 @@
     <string name="settings_title">XFW 设置</string>
 
     <string name="tab_home">主页</string>
+
+    <string name="home_tab_following">正在关注</string>
+    <string name="home_tab_foryou">向你推荐</string>
     <string name="tab_search">搜索</string>
     <string name="tab_notifications">通知</string>
     <string name="tab_messages">消息</string>
@@ -83,6 +86,8 @@
     <string name="settings_export_log">导出日志</string>
     <string name="settings_auto_translate">自动翻译非中文帖子</string>
     <string name="settings_auto_translate_desc">主页、搜索和评论里检测到非中文帖子时自动翻译为简体中文，并在原帖下方显示译文；翻译结果会缓存在本地。也可在单条帖子的「更多」菜单里手动翻译。</string>
+    <string name="settings_back_to_top">悬浮回到顶部滑块</string>
+    <string name="settings_back_to_top_desc">在主页和离线下载界面右下角显示可拖动的回顶滑块。点一次提示“请再点一次回到顶部”，再点一次回到顶部；双击会直接回到顶部，不显示提示。</string>
     <string name="settings_tab_guard">拦截网页自带底栏的主页/搜索</string>
     <string name="settings_tab_guard_desc">通知、消息、我等复用网页 UI 的分栏里会显示 X 自己的底部导航栏。开启后，点到其中的主页或搜索会直接返回 XFW 的原生主页；关闭后则按网页自身逻辑跳转。</string>
     <string name="settings_clear_cache">清除主页与详情缓存</string>
@@ -90,7 +95,7 @@
     <string name="settings_diag_section">诊断</string>
     <string name="settings_show_log">查看引擎日志</string>
     <string name="settings_about_section">关于</string>
-    <string name="settings_about_text">XFW（X for Webview）1.2.0\n原生界面 + 后台网页引擎的 X 客户端替代方案。</string>
+    <string name="settings_about_text">XFW（X for Webview）%1$s\n原生界面 + 后台网页引擎的 X 客户端替代方案。</string>
     <string name="settings_advanced_section">高级参数</string>
     <string name="settings_advanced_entry">自定义数值与阈值</string>
     <string name="settings_advanced_desc">集中调整主页缓存预算、自动播放停留/可见比例、首帧超时与重试、翻译超时与重试。所有项目仅接受限定范围内的整数，不允许字母、负数、小数或科学计数法。</string>
@@ -112,14 +117,18 @@
     <string name="offline_start">开始缓存当前主页</string>
     <string name="offline_retry">更新缓存</string>
     <string name="offline_stop">停止缓存</string>
+    <string name="offline_pause">暂停</string>
+    <string name="offline_resume">继续</string>
+    <string name="offline_paused">已暂停</string>
     <string name="offline_clear">清空离线缓存</string>
     <string name="offline_empty">还没有离线缓存内容
 开启后点击「开始缓存当前主页」</string>
     <string name="offline_disabled_hint">请先打开开关，再手动开始缓存。</string>
     <string name="offline_need_engine">需要联网并已登录，且后台引擎已就绪；请先回主页刷新一次。</string>
     <string name="offline_params_title">离线缓存参数</string>
-    <string name="offline_param_media">媒体帖数量上限（含图片/视频/GIF）</string>
-    <string name="offline_param_text">纯文本帖数量上限</string>
+    <string name="offline_param_media">媒体帖数量上限（旧参数，已停用）</string>
+    <string name="offline_param_text">纯文本帖数量上限（旧参数，已停用）</string>
+    <string name="offline_param_score">离线缓存分数上限（文本1/图片2/视频5/混合6）</string>
     <string name="offline_param_comments">保留评论</string>
     <string name="offline_param_comment_limit">每帖最多保留评论（1–200）</string>
     <string name="offline_param_all_comments">全部加载评论（忽略条数，单帖最多 300 条）</string>
@@ -128,7 +137,7 @@
     <string name="offline_interactions_limit">最多排队 50 条离线操作；只支持点赞和回复，同帖点赞会合并。</string>
     <string name="offline_saved">离线缓存参数已保存</string>
     <string name="offline_running">正在缓存…</string>
-    <string name="offline_cancelled">已停止缓存，保留已抓取的部分</string>
+    <string name="offline_cancelled">已停止缓存，保留已完成的帖子</string>
     <string name="offline_done">离线缓存完成</string>
     <string name="offline_cleared">离线缓存已清空</string>
     <string name="offline_queue_synced">离线操作已同步</string>
@@ -159,8 +168,26 @@
     <string name="offline_clear_msg">将清空全部离线帖子、评论、离线图片、离线视频和待同步的离线操作。确定继续吗？</string>
     <string name="offline_more_delete">删除这条缓存</string>
     <string name="offline_detail_deleted">这条离线缓存已删除</string>
+    <string name="offline_tab_auto">默认缓存</string>
+    <string name="offline_tab_manual">手动缓存</string>
+    <string name="manual_empty">还没有手动缓存内容\n在帖子右上角「…」里选择「缓存到手动缓存」添加</string>
+    <string name="manual_progress_hint">在帖子右上角「…」选择「缓存到手动缓存」添加</string>
+    <string name="manual_stats">手动缓存：文本 %1$d · 图片 %2$d · 视频 %3$d · 图片+视频混合 %4$d · 评论 %5$d 条\n独立空间 · 不受过期期限影响 · 仅手动删除 · 支持批量删除</string>
+    <string name="manual_clear">清空手动缓存</string>
+    <string name="manual_clear_msg">将清空全部手动缓存帖子、评论、图片和视频（不会影响默认缓存和主页普通缓存）。手动缓存只能由你手动删除，确定继续吗？</string>
+    <string name="manual_cleared">手动缓存已清空</string>
+    <string name="manual_batch_btn">批量删除</string>
+    <string name="manual_batch_title">批量删除手动缓存</string>
+    <string name="manual_batch_msg">当前共 %1$d 条手动缓存。将从列表最后开始删除最旧的手动缓存，输入要删除的条数（1–%1$d）：</string>
+    <string name="manual_clean_done">已删除 %1$d 条最旧的手动缓存</string>
+    <string name="manual_delete_title">删除手动缓存</string>
+    <string name="manual_delete_msg">将删除这条帖子在手动缓存中的内容和评论，不会影响 X 上的原帖，也不会影响默认缓存。确定删除吗？</string>
+    <string name="manual_delete_done">已删除该条手动缓存</string>
+    <string name="manual_add_menu">缓存到手动缓存</string>
+    <string name="manual_move_menu">转存到手动缓存</string>
+    <string name="manual_busy_delete">手动缓存正在写入，请稍候再删除</string>
     <string name="offline_expired_stats">有效期 %1$d 天</string>
-    <string name="offline_stats">已缓存：媒体 %1$d/%2$d · 文本 %3$d/%4$d · 评论 %5$d 条 · 待同步 %6$d</string>
+    <string name="offline_stats">已缓存：文本 %1$d · 图片 %2$d · 视频 %3$d · 图片+视频混合 %4$d · %5$d/%6$d 分 · 评论 %7$d 条 · 待同步 %8$d</string>
 
     <string name="settings_update_section">应用更新</string>
     <string name="settings_check_update">检查更新</string>

@@ -1,5 +1,8 @@
 package com.xfw.webview;
 
+
+import com.xfw.webview.ui.LiquidDockView;
+import com.xfw.webview.util.ThemeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -48,14 +51,18 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
+import com.xfw.webview.data.DemoContent;
 import com.xfw.webview.data.FeedStore;
 import com.xfw.webview.data.OfflineActionQueue;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
+import com.xfw.webview.data.TweetDedupe;
 import com.xfw.webview.net.ClashLauncher;
 import com.xfw.webview.net.ConnectivityProbe;
 import com.xfw.webview.ui.TweetAdapter;
+import com.xfw.webview.util.FloatingBackToTop;
 import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.XfwToast;
 import com.xfw.webview.util.TranslationService;
 import com.xfw.webview.web.EngineBus;
 import com.xfw.webview.web.EngineController;
@@ -72,6 +79,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -87,6 +95,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private static final int TAB_MSG = 3;
     private static final int TAB_PROFILE = 4;
 
+    private static final int HOME_TAB_FOLLOWING = 0; // 正在关注 -> HomeLatestTimeline
+    private static final int HOME_TAB_FORYOU = 1;    // 向你推荐 -> HomeTimeline
+
     private static final int OVERLAY_NONE = 0;
     private static final int OVERLAY_LOGIN = 1;
     private static final int OVERLAY_WEB_TAB = 2;
@@ -99,7 +110,8 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     // Root / shell
     private FrameLayout root;
-    private View nativeShell, topBar, bottomNav, webOverlay, loginBar, floatingSettings, overlayErrorBox;
+    private View nativeShell, topBar, webOverlay, loginBar, floatingSettings, overlayErrorBox;
+    private LiquidDockView bottomNav;
     private TextView tvOverlayError;
     private WebView engineWebView, overlayWebView, overlayPopupWebView;
     private View overlayPopupContainer;
@@ -117,32 +129,41 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     // Home feed
     private SwipeRefreshLayout swipeRefresh;
     private RecyclerView feedList;
+    private FloatingBackToTop backToTop;
     private View feedEmptyBox, feedLoadingBar;
     private TweetAdapter feedAdapter;
+    private int appliedFeedTextScale = 100;
     private final List<Tweet> feed = new ArrayList<>();
+    private LinearLayout homeTabBar;
+    private TextView btnHomeFollowing, btnHomeForYou;
+    private int homeTimelineTab = HOME_TAB_FORYOU;
+    private final List<Tweet> followingFeed = new ArrayList<>();
+    private final List<Tweet> forYouFeed = new ArrayList<>();
+    private String followingHomeCursor = "";
+    private String forYouHomeCursor = "";
 
     // Search
     private View searchPage;
     private EditText searchInput;
     private RecyclerView searchList;
     private LinearLayout searchTabs;
+    private LinearLayout searchChips;
     private TweetAdapter searchAdapter;
     private final List<Tweet> searchResults = new ArrayList<>();
     private static final String[] SEARCH_PRODUCTS = {"Top", "Latest", "People", "Media"};
     private static final String[] SEARCH_TAB_LABELS = {"全部", "最新", "用户", "媒体"};
+    private static final String[] HOT_SEARCHES = {"XFW", "晨曦", "视频", "UI 演示", "四宫格"};
     private final List<TextView> searchTabViews = new ArrayList<>();
     private String searchProduct = "Top";
     private boolean searchLoading = false;
     private boolean searchLoadingMore = false;
     private boolean pendingSearchAppend = false;
+    private String searchAppendTag = "";
     private String searchBottomCursor = "";
     private String lastSearchQuery = "";
     private long searchSeq = 0;
 
-    // Bottom nav
-    private final ImageView[] navIcons = new ImageView[5];
-    private final View[] navDots = new View[5];
-    private final View[] navItems = new View[5];
+    // Bottom nav（LiquidDockView，无独立子 View 引用）
 
     // State
     private int currentTab = TAB_HOME;
@@ -151,6 +172,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private String guardJs = "";
     private boolean started = false;
     private boolean webModeApplied = false;
+    private boolean demoModeApplied = false;
+    private boolean demoMode = false;
+    private String themeSignature = "";
+    private final List<Tweet> demoForYou = new ArrayList<>();
+    private final List<Tweet> demoFollowing = new ArrayList<>();
     private boolean loggedIn = false;
     private boolean pendingHomeRefresh = false;
     private boolean pendingHomeAppend = false;
@@ -172,6 +198,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private boolean homeTrimmedThisCycle = false;
     private int homeFillPages = 0;
     private boolean scrollHomeToTopOnNextRefresh = false;
+    private android.animation.ObjectAnimator feedSkeletonAnim;
     private int homeLoadSeq = 0;
     // 当前等待的原生刷新/追加请求标记（钩子回传 reqTag），用于丢弃页面自发或已过期的 HomeTimeline 响应
     private String homeRefreshReqTag = "";
@@ -179,8 +206,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeManager.apply(this);
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
+        themeSignature = prefs.themeSignature();
+        homeTimelineTab = prefs.homeTimelineTab();
         store = new FeedStore(this);
         OfflineActionQueue.startNetworkWatcher(this);
         lastForceRefreshToken = prefs.forceRefreshToken();
@@ -198,10 +228,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         engine.attach(engineWebView);
         EngineBus.setEngine(engine);
 
-        // Show cached feed immediately (residual posts from last session).
-        FeedStore.FeedCache cache = store.loadFeed();
+        // Show cached feed immediately (residual posts from last session). Demo mode never touches real cache.
+        FeedStore.FeedCache cache = prefs.isDemoMode() ? new FeedStore.FeedCache() : store.loadFeed(homeTimelineKey());
         if (!cache.tweets.isEmpty()) {
-            feed.addAll(cache.tweets);
+            int rawCacheSize = cache.tweets.size();
+            feed.addAll(TweetDedupe.dedupe(cache.tweets));
             boolean clearedBadTranslation = false;
             for (Tweet t : feed) {
                 if (t.translation != null && !t.translation.isEmpty()
@@ -216,13 +247,17 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             }
             boolean trimmedOnLoad = store.trimToBudget(feed);
             feedAdapter.setItems(feed);
-            if (trimmedOnLoad || clearedBadTranslation) {
-                store.saveFeed(feed);
+            if (trimmedOnLoad || clearedBadTranslation || feed.size() != rawCacheSize) {
+                store.saveFeed(feed, homeTimelineKey());
                 if (trimmedOnLoad) LogBus.add("cached feed trimmed to budget: size=" + feed.size()
                         + " score=" + store.totalScore(feed));
+                if (feed.size() != rawCacheSize) LogBus.add("cached feed sanitized: raw=" + rawCacheSize
+                        + " -> " + feed.size());
                 if (clearedBadTranslation) LogBus.add("cached non-Chinese translations cleared; will re-translate");
             }
             autoTranslateList(feed);
+            stopFeedSkeleton();
+            setFeedEmptyChromeVisible(true);
             feedEmptyBox.setVisibility(View.GONE);
             tvCachedTag.setVisibility(View.VISIBLE);
             feedFromCache = true;
@@ -236,6 +271,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         } else {
             showFeedEmptyLoading();
         }
+        publishHomePostKeys();
 
         if (savedInstanceState != null) {
             currentTab = savedInstanceState.getInt("tab", TAB_HOME);
@@ -275,54 +311,154 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         btnSearchGo = findViewById(R.id.btnSearchGo);
         swipeRefresh = findViewById(R.id.swipeRefresh);
         feedList = findViewById(R.id.feedList);
+        homeTabBar = findViewById(R.id.homeTabBar);
+        btnHomeFollowing = findViewById(R.id.btnHomeFollowing);
+        btnHomeForYou = findViewById(R.id.btnHomeForYou);
+        btnHomeFollowing.setOnClickListener(v -> switchHomeTimeline(HOME_TAB_FOLLOWING));
+        btnHomeForYou.setOnClickListener(v -> switchHomeTimeline(HOME_TAB_FORYOU));
         feedEmptyBox = findViewById(R.id.feedEmptyBox);
         feedLoadingBar = findViewById(R.id.feedLoadingBar);
         searchPage = findViewById(R.id.searchPage);
         searchInput = findViewById(R.id.searchInput);
         searchList = findViewById(R.id.searchList);
         searchTabs = findViewById(R.id.searchTabs);
+        searchChips = findViewById(R.id.searchChips);
 
         btnSettings.setOnClickListener(v -> openSettings());
         floatingSettings.setOnClickListener(v -> openSettings());
         btnCompose.setOnClickListener(v -> showComposeDialog());
+        View backToTopBall = findViewById(R.id.backToTopBall);
+        if (backToTopBall != null && root != null) {
+            backToTop = new FloatingBackToTop(backToTopBall, root, this::scrollHomeToTop);
+        }
+        updateHomeTabUi();
+    }
+
+    private void scrollHomeToTop() {
+        if (feedList == null || feed.isEmpty()) return;
+        feedList.stopScroll();
+        feedList.smoothScrollToPosition(0);
+        prefs.saveFeedScroll(0, 0);
+    }
+
+    private void updateBackToTopVisibility() {
+        if (backToTop == null || prefs == null) return;
+        boolean show = prefs.backToTopEnabled() && overlayMode == OVERLAY_NONE && currentTab == TAB_HOME;
+        backToTop.setVisible(show);
     }
 
     private void openSettings() {
         startActivity(new Intent(this, SettingsActivity.class));
     }
 
-    private void setupBottomNav() {
-        navItems[0] = findViewById(R.id.navHome);
-        navItems[1] = findViewById(R.id.navSearch);
-        navItems[2] = findViewById(R.id.navNotifications);
-        navItems[3] = findViewById(R.id.navMessages);
-        navItems[4] = findViewById(R.id.navProfile);
-        navIcons[0] = findViewById(R.id.iconNavHome);
-        navIcons[1] = findViewById(R.id.iconNavSearch);
-        navIcons[2] = findViewById(R.id.iconNavNotifications);
-        navIcons[3] = findViewById(R.id.iconNavMessages);
-        navIcons[4] = findViewById(R.id.iconNavProfile);
-        navDots[0] = findViewById(R.id.dotNavHome);
-        navDots[1] = findViewById(R.id.dotNavSearch);
-        navDots[2] = findViewById(R.id.dotNavNotifications);
-        navDots[3] = findViewById(R.id.dotNavMessages);
-        navDots[4] = findViewById(R.id.dotNavProfile);
+    // ---------------- 主页双时间线 ----------------
 
-        navItems[0].setOnClickListener(v -> selectTab(TAB_HOME));
-        navItems[1].setOnClickListener(v -> selectTab(TAB_SEARCH));
-        navItems[2].setOnClickListener(v -> selectTab(TAB_NOTIF));
-        navItems[3].setOnClickListener(v -> selectTab(TAB_MSG));
-        navItems[4].setOnClickListener(v -> selectTab(TAB_PROFILE));
+    private String homeTimelineKey() {
+        return homeTimelineTab == HOME_TAB_FOLLOWING ? "follow" : "foryou";
+    }
+
+    private String activeHomeOp() {
+        return homeTimelineTab == HOME_TAB_FOLLOWING ? "HomeLatestTimeline" : "HomeTimeline";
+    }
+
+    private void updateHomeTabUi() {
+        if (homeTabBar == null || btnHomeFollowing == null || btnHomeForYou == null) return;
+        boolean following = homeTimelineTab == HOME_TAB_FOLLOWING;
+        btnHomeFollowing.setBackgroundResource(following ? R.drawable.bg_pill_blue : R.drawable.bg_pill_input);
+        btnHomeFollowing.setTextColor(following ? Color.WHITE : 0xFF71767B);
+        btnHomeForYou.setBackgroundResource(following ? R.drawable.bg_pill_input : R.drawable.bg_pill_blue);
+        btnHomeForYou.setTextColor(following ? 0xFF71767B : Color.WHITE);
+    }
+
+    private void stashActiveHomeFeed() {
+        if (homeTimelineTab == HOME_TAB_FOLLOWING) {
+            followingFeed.clear();
+            followingFeed.addAll(feed);
+            followingHomeCursor = homeBottomCursor;
+        } else {
+            forYouFeed.clear();
+            forYouFeed.addAll(feed);
+            forYouHomeCursor = homeBottomCursor;
+        }
+    }
+
+    private void switchHomeTimeline(int tab) {
+        if (tab == homeTimelineTab || overlayMode != OVERLAY_NONE || currentTab != TAB_HOME) return;
+        if (demoMode) {
+            homeTimelineTab = tab;
+            prefs.setHomeTimelineTab(tab);
+            if (feedAdapter != null) feedAdapter.pauseAutoplay();
+            feed.clear();
+            feed.addAll(tab == HOME_TAB_FOLLOWING ? demoFollowing : demoForYou);
+            feedAdapter.setItems(feed);
+            updateHomeTabUi();
+            feedList.scrollToPosition(0);
+            prefs.saveFeedScroll(0, 0);
+            if (feed.isEmpty()) feedEmptyBox.setVisibility(View.VISIBLE); else { stopFeedSkeleton(); feedEmptyBox.setVisibility(View.GONE); }
+            tvCachedTag.setVisibility(View.VISIBLE);
+            updateBackToTopVisibility();
+            updateAutoplayForTab();
+            return;
+        }
+        LogBus.add("timeline switch: " + activeHomeOp() + " -> "
+                + (tab == HOME_TAB_FOLLOWING ? "HomeLatestTimeline" : "HomeTimeline")
+                + " cachedActive=" + feed.size());
+        homeLoadSeq++;
+        homeLoadMoreTag = "";
+        homeRefreshReqTag = "";
+        pendingHomeRefresh = false;
+        pendingHomeAppend = false;
+        homeLoadingMore = false;
+        homeFillActive = false;
+        homeTrimmedThisCycle = false;
+        swipeRefresh.setRefreshing(false);
+        if (feedAdapter != null) feedAdapter.pauseAutoplay();
+        scrollHomeToTopOnNextRefresh = false;
+
+        stashActiveHomeFeed();
+        homeTimelineTab = tab;
+        prefs.setHomeTimelineTab(tab);
+
+        List<Tweet> slot = tab == HOME_TAB_FOLLOWING ? followingFeed : forYouFeed;
+        feed.clear();
+        feed.addAll(slot);
+        homeBottomCursor = tab == HOME_TAB_FOLLOWING ? followingHomeCursor : forYouHomeCursor;
+        feedAdapter.setItems(feed);
+        publishHomePostKeys();
+        feedFromCache = !feed.isEmpty();
+        if (feed.isEmpty()) feedEmptyBox.setVisibility(View.VISIBLE); else { stopFeedSkeleton(); feedEmptyBox.setVisibility(View.GONE); }
+        tvCachedTag.setVisibility(feedFromCache ? View.VISIBLE : View.GONE);
+        updateHomeTabUi();
+        feedList.scrollToPosition(0);
+        prefs.saveFeedScroll(0, 0);
+
+        pendingHomeRefresh = true;
+        if (feed.isEmpty()) showFeedEmptyLoading();
+        scheduleHomeTimeout();
+        kickStartupRefreshIfNeeded(120);
+        updateAutoplayForTab();
+        autoTranslateList(feed);
+    }
+
+    private void setupBottomNav() {
+        bottomNav.setThemeColors(
+                ThemeManager.accent(this), ThemeManager.accentSoft(this),
+                ThemeManager.surface(this), ThemeManager.border(this));
+        bottomNav.setGlassEnabled(prefs.dockGlassEnabled());
+        bottomNav.setLabelsVisible(prefs.dockLabelsEnabled());
+        bottomNav.setOnTabSelectedListener(this::selectTab);
+        bottomNav.setSelectedIndex(currentTab);
     }
 
     private void setupFeed() {
         feedAdapter = new TweetAdapter(this);
+        appliedFeedTextScale = prefs.feedTextScale();
         feedList.setLayoutManager(new LinearLayoutManager(this));
         feedList.setAdapter(feedAdapter);
         feedList.setItemAnimator(null);
 
-        swipeRefresh.setColorSchemeColors(0xFF1D9BF0);
-        swipeRefresh.setProgressBackgroundColorSchemeColor(0xFF16181C);
+        swipeRefresh.setColorSchemeColors(ThemeManager.accent(this));
+        swipeRefresh.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
         swipeRefresh.setOnRefreshListener(this::manualRefreshHome);
 
         feedList.addOnScrollListener(new RecyclerView.OnScrollListener() {
@@ -386,6 +522,58 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         });
 
         buildSearchTabs();
+        refreshSearchChips();
+    }
+
+    private void refreshSearchChips() {
+        if (searchChips == null) return;
+        searchChips.removeAllViews();
+        float d = getResources().getDisplayMetrics().density;
+        List<String> history = prefs.searchHistory();
+        for (String q : history) {
+            addSearchChip("历史 · " + q, q, 0xFFE7E9EA, d);
+        }
+        if (!history.isEmpty()) {
+            TextView clear = new TextView(this);
+            clear.setText("清空历史");
+            clear.setTextSize(12f);
+            clear.setTextColor(ThemeManager.accent(this));
+            clear.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
+            clear.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, (int) (32 * d));
+            clp.rightMargin = (int) (8 * d);
+            clear.setLayoutParams(clp);
+            clear.setOnClickListener(v -> {
+                prefs.clearSearchHistory();
+                refreshSearchChips();
+            });
+            searchChips.addView(clear);
+        }
+        for (String q : HOT_SEARCHES) {
+            addSearchChip("热搜 #" + q, q, 0xFF8B98A5, d);
+        }
+    }
+
+    private void addSearchChip(String label, String query, int color, float d) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(12f);
+        tv.setTextColor(color);
+        tv.setSingleLine(true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackgroundResource(R.drawable.bg_pill_input);
+        tv.setPadding((int) (12 * d), 0, (int) (12 * d), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (32 * d));
+        lp.rightMargin = (int) (8 * d);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(v -> {
+            searchInput.setText(query);
+            searchInput.setSelection(searchInput.getText().length());
+            doSearch();
+        });
+        searchChips.addView(tv);
     }
 
     private void buildSearchTabs() {
@@ -429,6 +617,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         searchLoading = false;
         searchLoadingMore = false;
         pendingSearchAppend = false;
+        searchAppendTag = "";
         updateSearchTabs();
         if (!lastSearchQuery.isEmpty()) {
             searchInput.setText(lastSearchQuery);
@@ -494,12 +683,16 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                     LogBus.add("overlay nav: " + u);
                     return false; // 登录/网页流程全部留在覆盖 WebView 内，避免跳去外部浏览器丢失会话
                 }
-                LogBus.add("overlay external scheme: " + u);
-                try {
-                    Intent i = new Intent(Intent.ACTION_VIEW, u);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                } catch (Throwable ignored) {}
+                if (isSafeExternalScheme(scheme)) {
+                    LogBus.add("overlay external scheme: " + u);
+                    try {
+                        Intent i = new Intent(Intent.ACTION_VIEW, u);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Throwable ignored) {}
+                } else {
+                    LogBus.add("overlay blocked scheme: " + u);
+                }
                 return true;
             }
 
@@ -507,6 +700,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 overlayProgress.setVisibility(View.VISIBLE);
                 if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+                if (floatingSettings != null) {
+                    floatingSettings.setVisibility(View.VISIBLE);
+                    setFloatingTopMargin(overlayMode == OVERLAY_LOGIN && loginBar != null
+                            && loginBar.getVisibility() == View.VISIBLE ? 72 : 10);
+                    floatingSettings.bringToFront();
+                }
                 lastOverlayMainUrl = url == null ? "" : url;
                 if (url != null && !url.equals(lastOverlayBlankUrl)) {
                     lastOverlayBlankUrl = url;
@@ -636,7 +835,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(0xFF16181C);
+        bar.setBackgroundColor(ThemeManager.surface(this));
         bar.setPadding(dp(12), 0, dp(8), 0);
         TextView title = new TextView(this);
         title.setText("X 登录 / 授权");
@@ -647,7 +846,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         TextView close = new TextView(this);
         close.setText("关闭");
-        close.setTextColor(0xFF1D9BF0);
+        close.setTextColor(ThemeManager.accent(this));
         close.setTextSize(14f);
         close.getPaint().setFakeBoldText(true);
         close.setGravity(Gravity.CENTER);
@@ -809,13 +1008,24 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         if (tvOverlayError != null) tvOverlayError.setText(msg);
         if (overlayErrorBox != null) {
             overlayErrorBox.setVisibility(View.VISIBLE);
-            overlayErrorBox.bringToFront();
         }
         if (overlayProgress != null) overlayProgress.setVisibility(View.GONE);
+        // 错误层是全屏不透明的，但设置入口必须永远浮在最上面，不能被错误页盖住。
+        if (floatingSettings != null) {
+            floatingSettings.setVisibility(View.VISIBLE);
+            setFloatingTopMargin(10);
+            floatingSettings.bringToFront();
+        }
     }
 
     private void retryOverlayLoad() {
         if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+        if (floatingSettings != null && overlayMode != OVERLAY_NONE) {
+            floatingSettings.setVisibility(View.VISIBLE);
+            setFloatingTopMargin(overlayMode == OVERLAY_LOGIN && loginBar != null
+                    && loginBar.getVisibility() == View.VISIBLE ? 72 : 10);
+            floatingSettings.bringToFront();
+        }
         if (overlayProgress != null) overlayProgress.setVisibility(View.VISIBLE);
         overlayBlankRetries = 0;
         lastOverlayBlankUrl = "";
@@ -909,8 +1119,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     // ---------------- Flow ----------------
 
     private void startFlow() {
-        if (prefs.probeOnStart()) runProbe(false);
         webModeApplied = prefs.isWebMode();
+        demoModeApplied = prefs.isDemoMode();
+        if (demoModeApplied) {
+            enterDemoMode();
+            return;
+        }
+        demoMode = false;
+        if (prefs.probeOnStart()) runProbe(false);
         if (webModeApplied) {
             enterWebMode();
         } else {
@@ -927,15 +1143,34 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     protected void onResume() {
         super.onResume();
         if (!started) return;
+        String sig = prefs.themeSignature();
+        if (!sig.equals(themeSignature)) {
+            themeSignature = sig;
+            recreate();
+            return;
+        }
         boolean web = prefs.isWebMode();
-        if (web != webModeApplied) {
-            webModeApplied = web;
-            if (web) {
-                enterWebMode();
-            } else {
-                exitWebModeToNative();
-            }
-        } else if (!web && overlayMode == OVERLAY_NONE) {
+        boolean demo = prefs.isDemoMode();
+        if (web != webModeApplied || demo != demoModeApplied) {
+            // 工作模式（原生 / WebView / 演示）在设置页改变后重建主界面，统一走 startFlow。
+            recreate();
+            return;
+        }
+        if (bottomNav != null) {
+            boolean dockGlass = prefs.dockGlassEnabled();
+            if (bottomNav.isGlassEnabled() != dockGlass) bottomNav.setGlassEnabled(dockGlass);
+            boolean dockLabels = prefs.dockLabelsEnabled();
+            if (bottomNav.isLabelsVisible() != dockLabels) bottomNav.setLabelsVisible(dockLabels);
+            // 从个人主页等独立 Activity 返回时，底栏选中态对齐当前标签（不把“我”误留在选中态）
+            bottomNav.setSelectedIndex(currentTab);
+        }
+        int textScale = prefs.feedTextScale();
+        if (appliedFeedTextScale != textScale) {
+            appliedFeedTextScale = textScale;
+            if (feedAdapter != null) feedAdapter.notifyDataSetChanged();
+            if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
+        }
+        if (!demo && !web && overlayMode == OVERLAY_NONE) {
             // Cookie may have been cleared elsewhere.
             if (EngineController.hasAuthCookie()) {
                 loggedIn = true;
@@ -949,7 +1184,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             forceRefreshCurrentScreen();
         }
         updateAutoplayForTab();
-        OfflineActionQueue.flushIfPossible(this, engine, null);
+        if (!demoMode) OfflineActionQueue.flushIfPossible(this, engine, null);
         if (overlayMode != OVERLAY_NONE && webOverlay != null && webOverlay.getVisibility() == View.VISIBLE) {
             setOverlayPlaybackActive(true);
         } else if (isNativeTabActive()) {
@@ -964,6 +1199,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     /** Settings -> 强制刷新当前界面: bypass lazy-refresh and re-fetch whatever screen is currently visible. */
     private void forceRefreshCurrentScreen() {
         LogBus.add("force refresh current screen: overlay=" + overlayMode + " tab=" + currentTab);
+        if (demoMode) {
+            if (currentTab == TAB_SEARCH && !lastSearchQuery.isEmpty()) doSearch();
+            else { buildDemoFeeds(); updateNavSelection(TAB_HOME); }
+            toast("已重置演示内容");
+            return;
+        }
         if (overlayMode == OVERLAY_WEB_MODE) {
             lastWebTabUrl = "";
             overlayProgress.setVisibility(View.VISIBLE);
@@ -992,7 +1233,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             scrollHomeToTopOnNextRefresh = true;
             homeBottomCursor = "";
             swipeRefresh.setRefreshing(true);
-            engine.refreshHome((ok, err, method) -> {
+            final int tabAtReq = homeTimelineTab;
+            engine.refreshHome(activeHomeOp(), (ok, err, method) -> {
+                if (tabAtReq != homeTimelineTab) return;
                 if (!ok) {
                     pendingHomeRefresh = false;
                     swipeRefresh.setRefreshing(false);
@@ -1091,6 +1334,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         loginBar.setVisibility(View.VISIBLE);
         floatingSettings.setVisibility(View.VISIBLE);
         setFloatingTopMargin(72);
+        floatingSettings.bringToFront();
         overlayProgress.setVisibility(View.VISIBLE);
         overlayWebView.setVisibility(View.VISIBLE);
         setOverlayPlaybackActive(true);
@@ -1100,6 +1344,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         String loginUrl = "https://x.com/i/flow/login";
         lastOverlayMainUrl = loginUrl;
         overlayWebView.loadUrl(loginUrl);
+        updateBackToTopVisibility();
         LogBus.add("show login overlay");
     }
 
@@ -1170,8 +1415,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 kickStartupRefreshIfNeeded(1000);
                 return;
             }
-            LogBus.add("startup: engine hook ready, sending explicit refreshHome");
-            homeRefreshReqTag = engine.refreshHome((ok, err, method) -> {
+            final int tabAtReq = homeTimelineTab;
+            final String opAtReq = activeHomeOp();
+            LogBus.add("startup: engine hook ready, sending explicit refreshHome op=" + opAtReq);
+            homeRefreshReqTag = engine.refreshHome(opAtReq, (ok, err, method) -> {
+                if (tabAtReq != homeTimelineTab) return;
                 if (!ok) {
                     LogBus.add("startup refreshHome failed: " + err);
                     homeRefreshReqTag = "";
@@ -1192,17 +1440,110 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         }, delayMs);
     }
 
+    // ---------------- Demo mode (免登录本地示例) ----------------
+
+    private void enterDemoMode() {
+        demoMode = true;
+        demoModeApplied = true;
+        webModeApplied = false;
+        overlayMode = OVERLAY_NONE;
+        loggedIn = false;
+        if (feedAdapter != null) feedAdapter.pauseAutoplay();
+        if (searchAdapter != null) searchAdapter.pauseAutoplay();
+        closeOverlayPopup();
+        setOverlayPlaybackActive(false);
+        if (overlayErrorBox != null) overlayErrorBox.setVisibility(View.GONE);
+        if (webOverlay != null) webOverlay.setVisibility(View.GONE);
+        loginBar.setVisibility(View.GONE);
+        floatingSettings.setVisibility(View.GONE);
+        nativeShell.setVisibility(View.VISIBLE);
+        pendingHomeRefresh = false;
+        pendingHomeAppend = false;
+        homeLoadingMore = false;
+        homeFillActive = false;
+        if (homeTimeoutRunnable != null) main.removeCallbacks(homeTimeoutRunnable);
+        swipeRefresh.setRefreshing(false);
+        feedFromCache = false;
+        feedNeedsRepair = false;
+        buildDemoFeeds();
+        searchResults.clear();
+        searchAdapter.setItems(searchResults);
+        searchList.setVisibility(View.GONE);
+        searchStatus.setVisibility(View.VISIBLE);
+        searchStatus.setText("演示模式：输入关键词，本地搜索示例帖子和用户");
+        if (searchInput != null) searchInput.setText("");
+        lastSearchQuery = "";
+        tvCachedTag.setText("演示模式 · 本地示例");
+        selectTab(TAB_HOME, false);
+        updateBackToTopVisibility();
+        updateAutoplayForTab();
+        LogBus.add("enter demo mode: local posts=" + (demoForYou.size() + demoFollowing.size()));
+    }
+
+    private void buildDemoFeeds() {
+        demoForYou.clear();
+        demoFollowing.clear();
+        List<Tweet> all = DemoContent.allTweets();
+        demoForYou.addAll(all);
+        demoFollowing.addAll(DemoContent.followingFrom(all));
+        feed.clear();
+        feed.addAll(homeTimelineTab == HOME_TAB_FOLLOWING ? demoFollowing : demoForYou);
+        homeBottomCursor = "";
+        if (feedAdapter != null) feedAdapter.setItems(feed);
+        if (feed.isEmpty()) feedEmptyBox.setVisibility(View.VISIBLE); else { stopFeedSkeleton(); feedEmptyBox.setVisibility(View.GONE); }
+        feedFromCache = false;
+        tvCachedTag.setVisibility(View.VISIBLE);
+    }
+
     private void showFeedEmptyLoading() {
         feedEmptyBox.setVisibility(View.VISIBLE);
         feedLoadingBar.setVisibility(View.VISIBLE);
         tvFeedStatus.setText(R.string.feed_loading);
         tvCachedTag.setVisibility(View.GONE);
+        stopFeedSkeleton();
+        View skel = findViewById(R.id.feedSkeleton);
+        if (skel != null) {
+            skel.setAlpha(1f);
+            skel.setVisibility(View.VISIBLE);
+            feedSkeletonAnim = android.animation.ObjectAnimator.ofFloat(skel, "alpha", 0.45f, 0.95f);
+            feedSkeletonAnim.setDuration(850);
+            feedSkeletonAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            feedSkeletonAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            feedSkeletonAnim.start();
+        }
+        setFeedEmptyChromeVisible(false);
     }
 
     private void showFeedEmptyIdle() {
         feedEmptyBox.setVisibility(View.VISIBLE);
         feedLoadingBar.setVisibility(View.GONE);
         tvFeedStatus.setText("下拉即可刷新主页");
+        stopFeedSkeleton();
+        setFeedEmptyChromeVisible(true);
+    }
+
+    private void stopFeedSkeleton() {
+        if (feedSkeletonAnim != null) {
+            feedSkeletonAnim.cancel();
+            feedSkeletonAnim = null;
+        }
+        View skel = findViewById(R.id.feedSkeleton);
+        if (skel != null) {
+            skel.animate().cancel();
+            skel.clearAnimation();
+            skel.setAlpha(1f);
+            skel.setVisibility(View.GONE);
+        }
+    }
+
+    private void setFeedEmptyChromeVisible(boolean visible) {
+        int vis = visible ? View.VISIBLE : View.GONE;
+        View logo = findViewById(R.id.ivFeedEmptyLogo);
+        View title = findViewById(R.id.tvFeedEmptyTitle);
+        View desc = findViewById(R.id.tvFeedEmptyDesc);
+        if (logo != null) logo.setVisibility(vis);
+        if (title != null) title.setVisibility(vis);
+        if (desc != null) desc.setVisibility(vis);
     }
 
     private void scheduleHomeTimeout() {
@@ -1227,6 +1568,13 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private void manualRefreshHome() {
         if (overlayMode == OVERLAY_WEB_MODE) {
             swipeRefresh.setRefreshing(false);
+            return;
+        }
+        if (demoMode) {
+            swipeRefresh.setRefreshing(false);
+            buildDemoFeeds();
+            feedList.scrollToPosition(0);
+            toast("已重置演示内容");
             return;
         }
         if (!EngineController.hasAuthCookie()) {
@@ -1260,9 +1608,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         homeFillActive = false;
         homeTrimmedThisCycle = false;
         if (showSpinner) scrollHomeToTopOnNextRefresh = true;
-        LogBus.add("home refresh request: " + reason);
+        final int tabAtReq = homeTimelineTab;
+        final String opAtReq = activeHomeOp();
+        LogBus.add("home refresh request: " + reason + " op=" + opAtReq);
         if (showSpinner) swipeRefresh.setRefreshing(true);
-        homeRefreshReqTag = engine.refreshHome((ok, err, method) -> {
+        homeRefreshReqTag = engine.refreshHome(opAtReq, (ok, err, method) -> {
+            if (tabAtReq != homeTimelineTab) return;
             if (!ok) {
                 LogBus.add("home refresh action failed (" + reason + "): " + err);
                 if (err != null && (err.contains("缺少接口编号") || err.contains("缺少鉴权请求头")
@@ -1284,6 +1635,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void maybeLoadMoreHome() {
+        if (demoMode) return;
         if (homeLoadingMore || pendingHomeAppend || pendingHomeRefresh) return;
         if (overlayMode != OVERLAY_NONE || currentTab != TAB_HOME) return;
         if (!loggedIn || feed.isEmpty()) return;
@@ -1315,7 +1667,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             LogBus.add("home loadMore request");
         }
         final int loadSeq = ++homeLoadSeq;
-        homeLoadMoreTag = engine.loadMoreHome((ok, err, method) -> {
+        final int tabAtReq = homeTimelineTab;
+        final String opAtReq = activeHomeOp();
+        homeLoadMoreTag = engine.loadMoreHome(homeBottomCursor, opAtReq, (ok, err, method) -> {
+            if (tabAtReq != homeTimelineTab || loadSeq != homeLoadSeq) return;
             if (!ok) {
                 if (loadSeq != homeLoadSeq) return;
                 homeLoadingMore = false;
@@ -1414,7 +1769,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 homeRefreshReqTag = "";
                 homeFillActive = false;
                 homeTrimmedThisCycle = false;
-                homeRefreshReqTag = engine.refreshHome((ok, err, method) -> {
+                final int tabAtReq = homeTimelineTab;
+                homeRefreshReqTag = engine.refreshHome(activeHomeOp(), (ok, err, method) -> {
+                    if (tabAtReq != homeTimelineTab) return;
                     if (!ok) {
                         pendingHomeRefresh = false;
                         homeRefreshReqTag = "";
@@ -1437,11 +1794,13 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         webOverlay.setBackgroundColor(Color.BLACK);
         floatingSettings.setVisibility(View.VISIBLE);
         setFloatingTopMargin(10);
+        floatingSettings.bringToFront();
         overlayProgress.setVisibility(View.VISIBLE);
         overlayWebView.setVisibility(View.VISIBLE);
         setOverlayPlaybackActive(true);
         lastWebTabUrl = "";
         overlayWebView.loadUrl("https://x.com/home");
+        updateBackToTopVisibility();
         LogBus.add("enter full webview mode");
     }
 
@@ -1479,6 +1838,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             return;
         }
         if (tab >= TAB_NOTIF && overlayMode != OVERLAY_WEB_MODE) {
+            if (demoMode) {
+                toast("演示模式仅提供主页、搜索和个人主页示例");
+                updateNavSelection(currentTab);
+                return;
+            }
             // Web-reuse tabs need auth; if not logged in let the overlay web handle login itself.
             showWebTab(tab);
             return;
@@ -1494,13 +1858,16 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
         if (tab == TAB_HOME) {
             tvTopTitle.setText(R.string.tab_home);
+            homeTabBar.setVisibility(View.VISIBLE);
+            updateHomeTabUi();
             swipeRefresh.setVisibility(View.VISIBLE);
             searchPage.setVisibility(View.GONE);
-            tvCachedTag.setVisibility(feedFromCache && !feed.isEmpty() ? View.VISIBLE : View.GONE);
+            tvCachedTag.setVisibility((demoMode || (feedFromCache && !feed.isEmpty())) ? View.VISIBLE : View.GONE);
             if (feed.isEmpty() && !pendingHomeRefresh) showFeedEmptyIdle();
-            else if (!feed.isEmpty()) feedEmptyBox.setVisibility(View.GONE);
+            else if (!feed.isEmpty()) { stopFeedSkeleton(); feedEmptyBox.setVisibility(View.GONE); }
         } else if (tab == TAB_SEARCH) {
             tvTopTitle.setText(R.string.tab_search);
+            homeTabBar.setVisibility(View.GONE);
             swipeRefresh.setVisibility(View.GONE);
             searchPage.setVisibility(View.VISIBLE);
             tvCachedTag.setVisibility(View.GONE);
@@ -1513,6 +1880,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     /** 仅当前可见的原生标签页允许列表自动播放，切到网页/其他页立即暂停释放。 */
     private void updateAutoplayForTab() {
+        updateBackToTopVisibility();
         if (feedAdapter == null || searchAdapter == null) return;
         if (overlayMode != OVERLAY_NONE || currentTab == TAB_NOTIF || currentTab == TAB_MSG || currentTab == TAB_PROFILE) {
             feedAdapter.pauseAutoplay();
@@ -1534,6 +1902,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private void openMyProfile() {
         if (feedAdapter != null) feedAdapter.pauseAutoplay();
         if (searchAdapter != null) searchAdapter.pauseAutoplay();
+        if (demoMode) {
+            openProfileByScreenName("ChenXi_XFW", null);
+            return;
+        }
         if (!EngineController.hasAuthCookie()) {
             showLogin();
             return;
@@ -1559,14 +1931,20 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void openProfileByScreenName(String raw) {
+        openProfileByScreenName(raw, null);
+    }
+
+    private void openProfileByScreenName(String raw, Tweet seed) {
         String sn = raw == null ? "" : raw.trim();
         if (sn.startsWith("@")) sn = sn.substring(1);
         if (sn.isEmpty()) {
-            Toast.makeText(this, "无法获取用户名", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "无法获取用户名");
             return;
         }
         Intent i = new Intent(this, ProfileActivity.class);
         i.putExtra(ProfileActivity.EXTRA_SCREEN_NAME, sn);
+        if (demoMode) i.putExtra("demo_mode", true);
+        ProfileActivity.putSeedExtras(i, seed);
         startActivity(i);
     }
 
@@ -1635,6 +2013,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         floatingSettings.setVisibility(View.GONE);
         applyTabInsets();
         root.post(this::applyTabInsets);
+        updateBackToTopVisibility();
         overlayWebView.setVisibility(View.VISIBLE);
         setOverlayPlaybackActive(true);
         if (!deferLoad && url != null && !url.isEmpty()) loadTabUrl(url);
@@ -1658,16 +2037,13 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void updateNavSelection(int selected) {
-        int sel = 0xFFFFFFFF;
-        int dim = 0xFF71767B;
-        for (int i = 0; i < 5; i++) {
-            if (navItems[i] != null) {
-                navItems[i].setBackgroundResource(i == selected
-                        ? R.drawable.bg_nav_selected : R.drawable.bg_nav_unselected);
-            }
-            navIcons[i].setColorFilter(i == selected ? sel : dim);
-            navDots[i].setVisibility(i == selected ? View.VISIBLE : View.INVISIBLE);
-        }
+        if (bottomNav != null) bottomNav.setSelectedIndex(selected);
+    }
+
+    private static boolean isSafeExternalScheme(String scheme) {
+        if (scheme == null) return false;
+        String s = scheme.toLowerCase();
+        return "mailto".equals(s) || "tel".equals(s) || "sms".equals(s);
     }
 
     private static boolean isTrustedXHost(String host) {
@@ -1786,10 +2162,17 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private void doSearch() {
         final String q = searchInput.getText().toString().trim();
         if (q.isEmpty()) return;
+        prefs.addSearchHistory(q);
+        refreshSearchChips();
+        if (demoMode) {
+            doSearchDemo(q);
+            return;
+        }
         final long seq = ++searchSeq;
         searchLoading = true;
         searchLoadingMore = false;
         pendingSearchAppend = false;
+        searchAppendTag = "";
         searchBottomCursor = "";
         lastSearchQuery = q;
         searchResults.clear();
@@ -1810,18 +2193,73 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             }
         });
         main.postDelayed(() -> {
-            if (searchLoading && seq == searchSeq) {
+            if (searchLoading && seq == searchSeq && searchResults.isEmpty()) {
                 searchLoading = false;
-                if (searchResults.isEmpty()) {
-                    searchStatus.setVisibility(View.VISIBLE);
-                    searchStatus.setText(R.string.search_need_engine);
+                searchStatus.setVisibility(View.VISIBLE);
+                searchStatus.setText(getString(R.string.search_failed, "请求超时"));
+            }
+        }, 22000);
+    }
+
+    private void doSearchDemo(String q) {
+        lastSearchQuery = q;
+        searchLoading = false;
+        searchLoadingMore = false;
+        searchResults.clear();
+        String needle = q.toLowerCase(Locale.ROOT);
+        List<Tweet> pool = new ArrayList<>();
+        pool.addAll(demoForYou);
+        for (Tweet t : demoFollowing) {
+            boolean exists = false;
+            for (Tweet p : pool) if (p.id != null && p.id.equals(t.id)) { exists = true; break; }
+            if (!exists) pool.add(t);
+        }
+        if ("People".equals(searchProduct)) {
+            List<String> seen = new ArrayList<>();
+            for (Tweet t : pool) {
+                if (t.screenName == null || t.name == null) continue;
+                if (t.screenName.toLowerCase(Locale.ROOT).contains(needle)
+                        || t.name.toLowerCase(Locale.ROOT).contains(needle)) {
+                    if (!seen.contains(t.screenName.toLowerCase(Locale.ROOT))) {
+                        seen.add(t.screenName.toLowerCase(Locale.ROOT));
+                        searchResults.add(DemoContent.profileFor(t.screenName));
+                    }
                 }
             }
-        }, 15000);
+            for (String extra : new String[]{"ChenXi_XFW", "xfw_lab", "coast_line", "xiaxia_design"}) {
+                if (extra.toLowerCase(Locale.ROOT).contains(needle) && !seen.contains(extra.toLowerCase(Locale.ROOT))) {
+                    seen.add(extra.toLowerCase(Locale.ROOT));
+                    searchResults.add(DemoContent.profileFor(extra));
+                }
+            }
+        } else {
+            for (Tweet t : pool) {
+                if (t == null || t.isUser) continue;
+                boolean textMatch = (t.text != null && t.text.toLowerCase(Locale.ROOT).contains(needle))
+                        || (t.name != null && t.name.toLowerCase(Locale.ROOT).contains(needle))
+                        || (t.screenName != null && t.screenName.toLowerCase(Locale.ROOT).contains(needle))
+                        || (t.translation != null && t.translation.toLowerCase(Locale.ROOT).contains(needle));
+                if (!textMatch) continue;
+                if ("Media".equals(searchProduct) && (t.media == null || t.media.isEmpty())
+                        && (t.quoted == null || t.quoted.media == null || t.quoted.media.isEmpty())) continue;
+                searchResults.add(t);
+            }
+        }
+        searchAdapter.setItems(searchResults);
+        if (searchResults.isEmpty()) {
+            searchList.setVisibility(View.GONE);
+            searchStatus.setVisibility(View.VISIBLE);
+            searchStatus.setText("演示模式：没有找到相关本地示例");
+        } else {
+            searchStatus.setVisibility(View.VISIBLE);
+            searchStatus.setText("演示模式 · 本地搜索到 " + searchResults.size() + " 条结果");
+            searchList.setVisibility(View.VISIBLE);
+        }
     }
 
     /** 搜索列表不限条数：滚动到底持续向 SearchTimeline 请求下一页。 */
     private void maybeLoadMoreSearch() {
+        if (demoMode) return;
         if (searchLoading || searchLoadingMore || pendingSearchAppend) return;
         if (currentTab != TAB_SEARCH || overlayMode != OVERLAY_NONE || !loggedIn) return;
         if (searchResults.isEmpty() || searchBottomCursor.isEmpty()) return;
@@ -1830,12 +2268,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         final long seq = searchSeq;
         searchLoadingMore = true;
         pendingSearchAppend = true;
+        searchAppendTag = "";
         LogBus.add("search loadMore request: " + lastSearchQuery
                 + " total=" + searchResults.size());
-        engine.loadMoreSearch((ok, err, method) -> {
+        searchAppendTag = engine.loadMoreSearch((ok, err, method) -> {
             if (!ok && pendingSearchAppend && seq == searchSeq) {
                 searchLoadingMore = false;
                 pendingSearchAppend = false;
+                searchAppendTag = "";
                 LogBus.add("search loadMore failed: " + err);
                 if (err != null && err.contains("没有更多内容")) {
                     searchBottomCursor = "";
@@ -1846,15 +2286,17 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             if (seq == searchSeq && (searchLoadingMore || pendingSearchAppend)) {
                 searchLoadingMore = false;
                 pendingSearchAppend = false;
+                searchAppendTag = "";
                 LogBus.add("search loadMore timeout");
             }
-        }, 15000);
+        }, 25000);
     }
 
     // ---------------- Engine callbacks ----------------
 
     @Override
     public void onEngineReady(String url, boolean hasAuth) {
+        if (demoMode) return;
         OfflineActionQueue.flushIfPossible(this, engine, null);
         if (overlayMode == OVERLAY_LOGIN) {
             maybeLoginSuccess(url);
@@ -1868,9 +2310,17 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     @Override
     public void onGraphQLData(String op, JSONObject payload) {
+        if (demoMode) return;
         if ("HomeTimeline".equals(op) || "HomeLatestTimeline".equals(op)) {
             // 离线下载构建器可能正在单独抓页；先广播原始 payload，再走原生主页既有逻辑（两条链路互不写入对方存储）。
             EngineBus.dispatchHome(payload);
+            String payloadOp = payload.optString("homeOp", op);
+            int payloadTab = "HomeLatestTimeline".equals(payloadOp) ? HOME_TAB_FOLLOWING : HOME_TAB_FORYOU;
+            if (payloadTab != homeTimelineTab) {
+                LogBus.add("home payload ignored (other timeline=" + payloadOp
+                        + ", active=" + activeHomeOp() + ")");
+                return;
+            }
             handleHomePayload(payload);
         } else if ("TweetDetail".equals(op)) {
             EngineBus.dispatchDetail(payload);
@@ -1924,9 +2374,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         int scoreBefore = store.totalScore(feed);
         if (append) {
             Set<String> existing = new HashSet<>();
-            for (Tweet t : feed) existing.add(t.id);
+            for (Tweet t : feed) TweetDedupe.mark(existing, t);
             List<Tweet> add = new ArrayList<>();
-            for (Tweet t : incoming) if (!existing.contains(t.id)) add.add(t);
+            for (Tweet t : incoming) {
+                if (TweetDedupe.isDuplicate(existing, t)) continue;
+                add.add(t);
+            }
             feed.addAll(add);
             if (!add.isEmpty()) feedAdapter.appendItems(add);
             else {
@@ -1939,10 +2392,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             // 刷新不再清空旧帖：新帖置顶合并进缓存列表，再由分数预算统一裁剪/补页。
             List<Tweet> fresh = dedupe(incoming);
             Set<String> seen = new HashSet<>();
-            for (Tweet t : fresh) if (t.id != null) seen.add(t.id);
+            for (Tweet t : fresh) TweetDedupe.mark(seen, t);
             int keptOld = 0, droppedBroken = 0;
             for (Tweet old : feed) {
-                if (old == null || old.id == null || old.id.isEmpty() || !seen.add(old.id)) continue;
+                if (old == null || old.id == null || old.id.isEmpty()) continue;
+                if (TweetDedupe.isLegacyRetweetWrapper(old)) continue;
+                if (TweetDedupe.isDuplicate(seen, old)) continue;
                 if (!hasUserInfo(old)) { droppedBroken++; continue; }
                 fresh.add(old);
                 keptOld++;
@@ -1970,8 +2425,9 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         feedFromCache = false;
         feedNeedsRepair = false;
         tvCachedTag.setVisibility(View.GONE);
-        if (feed.isEmpty()) showFeedEmptyIdle(); else feedEmptyBox.setVisibility(View.GONE);
-        store.saveFeed(feed);
+        if (feed.isEmpty()) showFeedEmptyIdle(); else { stopFeedSkeleton(); feedEmptyBox.setVisibility(View.GONE); }
+        store.saveFeed(feed, homeTimelineKey());
+        publishHomePostKeys();
         autoTranslateList(incoming);
         int named = 0, avatars = 0;
         for (Tweet t : incoming) {
@@ -2009,8 +2465,13 @@ public class MainActivity extends AppCompatActivity implements EngineController.
 
     private void handleSearchPayload(JSONObject payload) {
         boolean append = payload.optBoolean("append", false);
+        String reqTag = payload.optString("reqTag", "");
         if (append) {
             if (!pendingSearchAppend && !searchLoadingMore) return;
+            if (!searchAppendTag.isEmpty() && !reqTag.isEmpty() && !searchAppendTag.equals(reqTag)) {
+                LogBus.add("search append ignored (stale tag=" + reqTag + ", expected=" + searchAppendTag + ")");
+                return;
+            }
         } else if (!searchLoading) {
             return;
         }
@@ -2046,6 +2507,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
             }
             searchLoadingMore = false;
             pendingSearchAppend = false;
+            searchAppendTag = "";
             if (add.isEmpty() && (bc.isEmpty() || bc.equals(prevCursor))) {
                 searchBottomCursor = "";
             }
@@ -2107,12 +2569,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private List<Tweet> dedupe(List<Tweet> in) {
-        List<Tweet> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (Tweet t : in) {
-            if (t.id != null && seen.add(t.id)) out.add(t);
-        }
-        return out;
+        return TweetDedupe.dedupe(in);
+    }
+
+    /** Publishes the current home feed keys so offline cache selection never picks the same posts. */
+    private void publishHomePostKeys() {
+        Set<String> keys = new HashSet<>();
+        for (Tweet t : feed) TweetDedupe.mark(keys, t);
+        EngineBus.setHomePostKeys(keys);
     }
 
     // ---------------- TweetAdapter.Listener ----------------
@@ -2121,7 +2585,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     public void onOpen(Tweet t) {
         if (t != null && t.isUser) {
             String sn = t.screenName == null ? "" : t.screenName.trim();
-            if (!sn.isEmpty()) openProfileByScreenName(sn);
+            if (!sn.isEmpty()) openProfileByScreenName(sn, t);
             return;
         }
         openDetail(t, false);
@@ -2131,13 +2595,14 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     public void onProfile(Tweet t) {
         if (t == null) return;
         String sn = t.screenName == null ? "" : t.screenName.trim();
-        if (!sn.isEmpty()) openProfileByScreenName(sn);
+        if (!sn.isEmpty()) openProfileByScreenName(sn, t);
     }
 
     private void openDetail(Tweet t, boolean focusReply) {
         Intent i = new Intent(this, TweetDetailActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         i.putExtra("focus_reply", focusReply);
+        if (demoMode) i.putExtra("demo_mode", true);
         startActivity(i);
     }
 
@@ -2158,6 +2623,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     @Override
     public void onLink(Tweet t, String url) {
         if (url == null || url.isEmpty()) return;
+        if (demoMode) {
+            toast("演示模式不打开外部链接");
+            return;
+        }
         Intent i = new Intent(this, WebBrowserActivity.class);
         i.putExtra("url", url);
         startActivity(i);
@@ -2169,6 +2638,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void autoTranslateList(List<Tweet> list) {
+        if (demoMode) return;
         if (list == null || !prefs.autoTranslate()) return;
         TranslationService ts = TranslationService.get(this);
         if (ts.isAutoPausedGlobally()) return;
@@ -2200,6 +2670,15 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void translateTweet(final Tweet t, final boolean userInit) {
+        if (demoMode) {
+            if (t != null && t.translation != null && !t.translation.isEmpty()) {
+                t.showTranslation = true;
+                notifyTweetChanged(t);
+            } else {
+                toast("演示模式不联网翻译，示例帖已内置译文");
+            }
+            return;
+        }
         if (t == null || t.text == null || t.text.trim().isEmpty()) {
             if (userInit) toast("没有可翻译的文字");
             return;
@@ -2226,7 +2705,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 if (userInit) toast("翻译失败：" + t.translationError);
             }
             notifyTweetChanged(t);
-            store.saveFeed(feed);
+            store.saveFeed(feed, homeTimelineKey());
             if (!userInit) {
                 main.postDelayed(() -> {
                     if (!prefs.autoTranslate()) return;
@@ -2252,26 +2731,38 @@ public class MainActivity extends AppCompatActivity implements EngineController.
         menu.getMenu().add(0, 2, 1, R.string.share);
         menu.getMenu().add(0, 3, 2, "复制帖子链接");
         menu.getMenu().add(0, 4, 3, (t.translation != null && !t.translation.isEmpty() && t.showTranslation) ? "隐藏翻译" : "翻译帖子");
+        menu.getMenu().add(0, 5, 4, R.string.manual_add_menu);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 4) {
+            if (item.getItemId() == 5) {
+                if (demoMode) toast("演示内容已内置，无需手动缓存");
+                else ManualCacheManager.cacheFromMenu(MainActivity.this, t);
+                return true;
+            } else if (item.getItemId() == 4) {
                 if (t.translation != null && !t.translation.isEmpty()) {
                     t.showTranslation = !t.showTranslation;
                     notifyTweetChanged(t);
-                    store.saveFeed(feed);
+                    if (!demoMode) store.saveFeed(feed, homeTimelineKey());
                 } else {
                     onTranslate(t);
                 }
                 return true;
             } else if (item.getItemId() == 1) {
+                if (demoMode) { toast("演示模式不打开外部链接"); return true; }
                 Intent ib = new Intent(MainActivity.this, WebBrowserActivity.class);
                 ib.putExtra("url", t.statusUrl());
                 startActivity(ib);
                 return true;
             } else if (item.getItemId() == 2) {
+                if (demoMode) { toast("演示模式不分享外部链接"); return true; }
                 onShare(t);
                 return true;
             } else if (item.getItemId() == 3) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (demoMode) {
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.text == null ? "" : t.text));
+                    toast("已复制示例帖文案");
+                    return true;
+                }
                 if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.statusUrl()));
                 toast("已复制链接");
                 return true;
@@ -2299,11 +2790,12 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     private void toggleAction(final Tweet t, final String kind, final boolean want) {
         applyLocalAction(t, kind, want);
         notifyTweetChanged(t);
-        store.saveFeed(feed);
+        if (demoMode) return; // 本地示例互动：只改内存，不写真实缓存、不调用 X 接口
+        store.saveFeed(feed, homeTimelineKey());
         if (!loggedIn) {
             applyLocalAction(t, kind, !want);
             notifyTweetChanged(t);
-            store.saveFeed(feed);
+            store.saveFeed(feed, homeTimelineKey());
             toast(R.string.action_need_api);
             return;
         }
@@ -2312,7 +2804,7 @@ public class MainActivity extends AppCompatActivity implements EngineController.
                 // revert optimistic update
                 applyLocalAction(t, kind, !want);
                 notifyTweetChanged(t);
-                store.saveFeed(feed);
+                store.saveFeed(feed, homeTimelineKey());
                 toast(getString(R.string.action_failed,
                         (err != null && err.contains("缺少接口编号")) ? getString(R.string.action_need_api) : err));
             }
@@ -2351,6 +2843,10 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     // ---------------- Compose ----------------
 
     private void showComposeDialog() {
+        if (demoMode) {
+            toast("演示模式为只读示例，不支持发帖");
+            return;
+        }
         if (!EngineController.hasAuthCookie()) {
             showLogin();
             return;
@@ -2446,11 +2942,11 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     }
 
     private void toast(String s) {
-        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+        XfwToast.show(this, s);
     }
 
     private void toast(int res) {
-        Toast.makeText(this, res, Toast.LENGTH_SHORT).show();
+        XfwToast.show(this, res);
     }
 
     private int dp(float v) {
@@ -2469,6 +2965,8 @@ public class MainActivity extends AppCompatActivity implements EngineController.
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (feedSkeletonAnim != null) { feedSkeletonAnim.cancel(); feedSkeletonAnim = null; }
+        if (backToTop != null) backToTop.release();
         if (overlayBlankWatchdog != null) main.removeCallbacks(overlayBlankWatchdog);
         closeOverlayPopup();
         if (webPermissionHelper != null) webPermissionHelper.cancel();

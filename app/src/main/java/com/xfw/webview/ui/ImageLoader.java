@@ -12,7 +12,11 @@ import androidx.core.graphics.drawable.RoundedBitmapDrawable;
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory;
 
 import com.xfw.webview.data.Prefs;
+import com.xfw.webview.util.LogBus;
+import com.xfw.webview.util.LogSpec;
+import com.xfw.webview.util.NetworkRecovery;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -29,15 +33,21 @@ import java.util.concurrent.Executors;
 public class ImageLoader {
     private static volatile ImageLoader instance;
 
+    public interface StopCheck {
+        boolean shouldStop();
+    }
+
     private final LruCache<String, Bitmap> mem;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Context appCtx;
     private final File diskDir;
     private final File offlineDir;
     private final String ua;
 
     private ImageLoader(Context c) {
         Context ctx = c.getApplicationContext();
+        appCtx = ctx;
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 8);
         mem = new LruCache<String, Bitmap>(Math.max(4096, maxKb)) {
             @Override
@@ -81,18 +91,40 @@ public class ImageLoader {
             if (onDone != null) main.post(onDone);
             return;
         }
+        if (url.startsWith("asset://")) {
+            // Bundled demo media: decode straight from APK assets, never touch network/disk cache.
+            pool.execute(() -> {
+                Bitmap bmp = decodeAsset(url);
+                if (bmp != null) mem.put(url, bmp);
+                final Bitmap result = bmp;
+                main.post(() -> {
+                    if (result != null) apply(url, iv, result, circle);
+                    if (onDone != null) onDone.run();
+                });
+            });
+            return;
+        }
         pool.execute(() -> {
             Bitmap bmp = null;
             try {
                 File f = new File(diskDir, hash(url));
-                if (f.exists()) {
-                    bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
-                }
-                if (bmp == null) {
-                    File offline = offlineFile(url);
-                    if (offline != null && offline.exists()) {
-                        bmp = BitmapFactory.decodeFile(offline.getAbsolutePath());
+                // Prefer the persistent offline archive first: archived images must stay
+                // readable even after the system clears cacheDir or when offline.
+                File offline = offlineFile(url);
+                boolean hadOfflineFile = offline != null && offline.exists();
+                if (hadOfflineFile) {
+                    bmp = BitmapFactory.decodeFile(offline.getAbsolutePath());
+                    if (bmp == null) {
+                        // Corrupt archived image: self-heal instead of staying stuck on the bad file.
+                        LogBus.add("image offline decode failed, removing: " + shorten(url));
+                        //noinspection ResultOfMethodCallIgnored
+                        offline.delete();
                     }
+                }
+                if (bmp == null && f.exists()) {
+                    bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+                    if (bmp == null) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
                 }
                 if (bmp == null) {
                     bmp = download(url);
@@ -101,6 +133,15 @@ public class ImageLoader {
                             bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
                         } catch (Throwable ignored) {}
                     }
+                }
+                if (bmp != null && hadOfflineFile && offline != null && !offline.exists()) {
+                    // Rebuild the damaged archive entry from the fresh bitmap/disk cache.
+                    File parent = offline.getParentFile();
+                    if (parent != null && !parent.exists()) //noinspection ResultOfMethodCallIgnored
+                        parent.mkdirs();
+                    try (FileOutputStream out = new FileOutputStream(offline)) {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                    } catch (Throwable ignored) {}
                 }
             } catch (Throwable ignored) {}
             if (bmp != null) mem.put(url, bmp);
@@ -129,21 +170,100 @@ public class ImageLoader {
         return new File(offlineDir, hash(url));
     }
 
+    private Bitmap decodeAsset(String url) {
+        try {
+            String path = url.substring("asset://".length());
+            while (path.startsWith("/")) path = path.substring(1);
+            try (InputStream in = appCtx.getAssets().open(path)) {
+                return BitmapFactory.decodeStream(in);
+            }
+        } catch (Throwable t) {
+            LogBus.w(LogSpec.Module.IMAGE, "IMAGE_ASSET_FAIL", "url=" + shorten(url) + " err=" + t);
+            return null;
+        }
+    }
+
+    /**
+     * True when this exact URL key already exists in the offline archive or normal disk cache.
+     * MediaViewer uses this to pick the original archived URL key instead of rewriting it to
+     * ?name=orig (which would hash to a different file and spin forever offline).
+     */
+    public boolean hasCachedOrOffline(String url) {
+        if (url == null || url.isEmpty()) return false;
+        if (url.startsWith("asset://")) return true;
+        File offline = offlineFile(url);
+        if (offline != null && offline.exists() && offline.length() > 0) return true;
+        File disk = new File(diskDir, hash(url));
+        return disk.exists() && disk.length() > 0;
+    }
+
     /**
      * Downloads an image into the persistent offline store (and the normal disk cache when available).
      * Called from the offline-cache builder on a worker thread. Returns true when the image is archived.
      */
     public boolean cacheForOffline(String url) {
+        return cacheForOffline(url, null);
+    }
+
+    /**
+     * 离线缓存图片：网络断开时等待恢复（不弹窗），恢复后立即重试；最多 4 次在线失败重试。
+     */
+    public boolean cacheForOffline(String url, StopCheck stop) {
         if (url == null || url.trim().isEmpty()) return true;
+        if (url.startsWith("asset://")) return true;
         File target = offlineFile(url);
         if (target == null) return false;
-        if (target.exists() && target.length() > 0) return true;
+        if (isValidImageFile(target)) return true;
+        if (target.exists()) //noinspection ResultOfMethodCallIgnored
+            target.delete(); // corrupt archived image: re-download instead of treating it as a hit
         File cached = new File(diskDir, hash(url));
-        if (cached.exists() && cached.length() > 0) {
-            if (copyFile(cached, target)) return true;
+        if (isValidImageFile(cached)) {
+            if (copyFile(cached, target) && isValidImageFile(target)) return true;
+            if (target.exists()) //noinspection ResultOfMethodCallIgnored
+                target.delete();
+        } else if (cached.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            cached.delete();
         }
-        Bitmap bmp = download(url);
-        if (bmp == null) return false;
+        final NetworkRecovery net = new NetworkRecovery(appCtx);
+        final NetworkRecovery.StopCheck stopAdapter = () -> stop != null && stop.shouldStop();
+        int failures = 0;
+        try {
+            while (!stopAdapter.shouldStop()) {
+                if (!net.isOnline()) {
+                    LogBus.w(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_WAIT_NET", "url=" + shorten(url));
+                    if (!net.awaitOnline(0L, stopAdapter)) return false;
+                    LogBus.i(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_NET_RESTORED", "url=" + shorten(url));
+                    continue;
+                }
+                Bitmap bmp = downloadForOffline(url, net, stopAdapter);
+                if (bmp != null) return saveOfflineBitmap(url, target, cached, bmp);
+                if (stopAdapter.shouldStop()) return false;
+                if (!net.isOnline()) {
+                    LogBus.w(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_WAIT_NET",
+                            "attempt=" + (failures + 1) + " url=" + shorten(url));
+                    if (!net.awaitOnline(0L, stopAdapter)) return false;
+                    LogBus.i(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_NET_RESTORED", "url=" + shorten(url));
+                    continue;
+                }
+                failures++;
+                if (failures >= 4) {
+                    LogBus.e(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_FAIL",
+                            "attempt=" + failures + " url=" + shorten(url));
+                    return false;
+                }
+                long backoff = 600L * failures;
+                LogBus.w(LogSpec.Module.IMAGE, "IMAGE_OFFLINE_RETRY",
+                        "retry=" + failures + "/4 backoff_ms=" + backoff + " url=" + shorten(url));
+                if (!net.waitForRetry(backoff, stopAdapter)) return false;
+            }
+            return false;
+        } finally {
+            net.close();
+        }
+    }
+
+    private boolean saveOfflineBitmap(String url, File target, File cached, Bitmap bmp) {
         if (!offlineDir.exists()) //noinspection ResultOfMethodCallIgnored
             offlineDir.mkdirs();
         try (FileOutputStream out = new FileOutputStream(target)) {
@@ -155,7 +275,61 @@ public class ImageLoader {
             bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
         } catch (Throwable ignored) {}
         mem.put(url, bmp);
-        return target.exists() && target.length() > 0;
+        return isValidImageFile(target);
+    }
+
+    private Bitmap downloadForOffline(String url, NetworkRecovery net, NetworkRecovery.StopCheck stop) {
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL(url);
+            c = (HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", ua);
+            c.setRequestProperty("Accept", "image/*,*/*");
+            net.attach(c);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            try (InputStream in = c.getInputStream();
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) {
+                    if (stop != null && stop.shouldStop()) return null;
+                    bos.write(buf, 0, r);
+                    if (bos.size() > 32 * 1024 * 1024) return null;
+                }
+                byte[] data = bos.toByteArray();
+                return BitmapFactory.decodeByteArray(data, 0, data.length);
+            }
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) {
+                net.detach(c);
+                try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Verifies that an image file has a decodable header (not HTML/empty/truncated junk). */
+    public static boolean isValidImageFile(File f) {
+        if (f == null || !f.exists() || f.length() < 32L) return false;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            return o.outWidth > 0 && o.outHeight > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String shorten(String u) {
+        if (u == null) return "";
+        int q = u.indexOf('?');
+        String base = q > 0 ? u.substring(0, q) : u;
+        return base.length() > 90 ? "…" + base.substring(base.length() - 90) : base;
     }
 
     /** Deletes archived images that are no longer referenced by any remaining cached post/detail. */

@@ -4,21 +4,39 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.webkit.WebSettings;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 /** Persistent user settings. */
 public class Prefs {
     private static final String NAME = "xfw_prefs";
     private static final String K_WEB_MODE = "web_mode";
+    private static final String K_WORK_MODE = "work_mode";
+    private static final String K_THEME_ACCENT = "theme_accent";
+    private static final String K_THEME_BG = "theme_bg";
+    private static final String K_DOCK_GLASS = "dock_liquid_glass";
+    private static final String K_DOCK_LABELS = "dock_labels";
+    private static final String K_FEED_TEXT_SCALE = "feed_text_scale";
+    private static final String K_AUTOPLAY_ENABLED = "feed_autoplay_enabled";
     private static final String K_PROBE_ON_START = "probe_on_start";
     private static final String K_AUTO_CLASH = "auto_clash";
     private static final String K_CLASH_PKG = "clash_pkg";
     private static final String K_UA = "custom_ua";
     private static final String K_QUERIES = "query_registry";
+    private static final String K_SEARCH_HISTORY = "search_history";
     private static final String K_SCROLL_POS = "feed_scroll_pos";
     private static final String K_SCROLL_OFF = "feed_scroll_off";
+    private static final String K_HOME_TIMELINE_TAB = "home_timeline_tab";
+    private static final String K_FEED_TABS_MIGRATED = "feed_tabs_migrated_v1";
+    private static final String K_OFFLINE_SCROLL_POS = "offline_scroll_pos";
+    private static final String K_OFFLINE_SCROLL_OFF = "offline_scroll_off";
+    private static final String K_OFFLINE_SCROLL_ANCHOR = "offline_scroll_anchor";
+    private static final String K_MANUAL_SCROLL_POS = "manual_scroll_pos";
+    private static final String K_MANUAL_SCROLL_OFF = "manual_scroll_off";
+    private static final String K_MANUAL_SCROLL_ANCHOR = "manual_scroll_anchor";
     private static final String K_FORCE_REFRESH = "force_refresh_token";
     private static final String K_TAB_GUARD = "web_tab_guard";
     private static final String K_AUTO_TRANSLATE = "auto_translate";
@@ -40,6 +58,7 @@ public class Prefs {
     private static final String K_OFFLINE_ENABLED = "offline_cache_enabled";
     private static final String K_OFFLINE_MEDIA_LIMIT = "offline_media_limit";
     private static final String K_OFFLINE_TEXT_LIMIT = "offline_text_limit";
+    private static final String K_OFFLINE_SCORE_LIMIT = "offline_score_limit";
     private static final String K_OFFLINE_KEEP_COMMENTS = "offline_keep_comments";
     private static final String K_OFFLINE_COMMENT_LIMIT = "offline_comment_limit";
     private static final String K_OFFLINE_ALL_COMMENTS = "offline_all_comments";
@@ -54,9 +73,21 @@ public class Prefs {
     private static final String K_OFFLINE_BALL_TY = "offline_ball_ty";
     private static final String K_OFFLINE_PANEL_TX = "offline_panel_tx";
     private static final String K_OFFLINE_PANEL_TY = "offline_panel_ty";
+    private static final String K_BACK_TO_TOP_ENABLED = "back_to_top_enabled";
     private static final String K_SELF_SCREEN_NAME = "self_screen_name";
 
     public static final String DEFAULT_CLASH_PKG = "com.github.kr328.clash";
+
+    public static final int WORK_MODE_NATIVE = 0;
+    public static final int WORK_MODE_WEB = 1;
+    public static final int WORK_MODE_DEMO = 2;
+    public static final int ACCENT_X_BLUE = 0;
+    public static final int ACCENT_ICE = 1;
+    public static final int ACCENT_VIOLET = 2;
+    public static final int ACCENT_ORANGE = 3;
+    public static final int ACCENT_GREEN = 4;
+    public static final int BG_AMOLED = 0;
+    public static final int BG_DEEP_GREY = 1;
 
     public static final int DEF_HOME_SCORE_LIMIT = 420;
     public static final int MIN_HOME_SCORE_LIMIT = 120;
@@ -104,6 +135,9 @@ public class Prefs {
     public static final int DEF_OFFLINE_TEXT_LIMIT = 120;
     public static final int MIN_OFFLINE_TEXT_LIMIT = 0;
     public static final int MAX_OFFLINE_TEXT_LIMIT = 500;
+    public static final int DEF_OFFLINE_SCORE_LIMIT = 420;
+    public static final int MIN_OFFLINE_SCORE_LIMIT = 1;
+    public static final int MAX_OFFLINE_SCORE_LIMIT = 5000;
     public static final int DEF_OFFLINE_COMMENT_LIMIT = 15;
     public static final int MIN_OFFLINE_COMMENT_LIMIT = 1;
     public static final int MAX_OFFLINE_COMMENT_LIMIT = 200;
@@ -122,8 +156,46 @@ public class Prefs {
         sp = c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }
 
-    public boolean isWebMode() { return sp.getBoolean(K_WEB_MODE, false); }
-    public void setWebMode(boolean v) { sp.edit().putBoolean(K_WEB_MODE, v).apply(); }
+    /** 工作模式三选一：原生 / 完整 WebView / 演示。旧版本仅保存 web_mode 时自动迁移。 */
+    public int workMode() {
+        if (sp.contains(K_WORK_MODE)) return bounded(K_WORK_MODE, WORK_MODE_NATIVE, WORK_MODE_NATIVE, WORK_MODE_DEMO);
+        return sp.getBoolean(K_WEB_MODE, false) ? WORK_MODE_WEB : WORK_MODE_NATIVE;
+    }
+
+    public void setWorkMode(int mode) {
+        mode = Math.max(WORK_MODE_NATIVE, Math.min(WORK_MODE_DEMO, mode));
+        sp.edit().putInt(K_WORK_MODE, mode).putBoolean(K_WEB_MODE, mode == WORK_MODE_WEB).apply();
+    }
+
+    public boolean isWebMode() { return workMode() == WORK_MODE_WEB; }
+    public void setWebMode(boolean v) { setWorkMode(v ? WORK_MODE_WEB : WORK_MODE_NATIVE); }
+    public boolean isDemoMode() { return workMode() == WORK_MODE_DEMO; }
+
+    /** 主题强调色：0 X 蓝 / 1 冰蓝 / 2 紫雾 / 3 暖橙 / 4 清新浅绿。 */
+    public int themeAccent() { return bounded(K_THEME_ACCENT, ACCENT_X_BLUE, ACCENT_X_BLUE, ACCENT_GREEN); }
+    public void setThemeAccent(int v) { putBounded(K_THEME_ACCENT, v, ACCENT_X_BLUE, ACCENT_GREEN); }
+
+    /** 底色：0 AMOLED 纯黑 / 1 深灰。 */
+    public int themeBg() { return bounded(K_THEME_BG, BG_AMOLED, BG_AMOLED, BG_DEEP_GREY); }
+    public void setThemeBg(int v) { putBounded(K_THEME_BG, v, BG_AMOLED, BG_DEEP_GREY); }
+
+    /** Dock 液态玻璃效果：默认开启，可在设置里关闭以换取更轻的性能开销。 */
+    public boolean dockGlassEnabled() { return sp.getBoolean(K_DOCK_GLASS, true); }
+    public void setDockGlassEnabled(boolean v) { sp.edit().putBoolean(K_DOCK_GLASS, v).apply(); }
+
+    /** Dock 图标下方的文字标签；关闭后只保留 5 个图标并垂直居中。 */
+    public boolean dockLabelsEnabled() { return sp.getBoolean(K_DOCK_LABELS, true); }
+    public void setDockLabelsEnabled(boolean v) { sp.edit().putBoolean(K_DOCK_LABELS, v).apply(); }
+
+    /** 信息流帖子文字缩放百分比（85–125，步进 5，100 为原始字号）。 */
+    public int feedTextScale() { return bounded(K_FEED_TEXT_SCALE, 100, 85, 125); }
+    public void setFeedTextScale(int v) { putBounded(K_FEED_TEXT_SCALE, v, 85, 125); }
+
+    /** 信息流视频/GIF 静音自动播放总开关。 */
+    public boolean autoplayEnabled() { return sp.getBoolean(K_AUTOPLAY_ENABLED, true); }
+    public void setAutoplayEnabled(boolean v) { sp.edit().putBoolean(K_AUTOPLAY_ENABLED, v).apply(); }
+
+    public String themeSignature() { return themeAccent() + ":" + themeBg(); }
 
     public boolean probeOnStart() { return sp.getBoolean(K_PROBE_ON_START, true); }
     public void setProbeOnStart(boolean v) { sp.edit().putBoolean(K_PROBE_ON_START, v).apply(); }
@@ -197,9 +269,39 @@ public class Prefs {
         sp.edit().putInt(K_SCROLL_POS, pos).putInt(K_SCROLL_OFF, off).apply();
     }
 
+    /** 主页时间线：0 = 正在关注（HomeLatestTimeline），1 = 向你推荐（HomeTimeline，默认）。 */
+    public int homeTimelineTab() { return bounded(K_HOME_TIMELINE_TAB, 1, 0, 1); }
+    public void setHomeTimelineTab(int tab) { putBounded(K_HOME_TIMELINE_TAB, tab, 0, 1); }
+    public boolean hasHomeTimelineTab() { return sp.contains(K_HOME_TIMELINE_TAB); }
+    public boolean feedTabsMigrated() { return sp.getBoolean(K_FEED_TABS_MIGRATED, false); }
+    public void setFeedTabsMigrated(boolean v) { sp.edit().putBoolean(K_FEED_TABS_MIGRATED, v).apply(); }
+
+    /** 离线缓存列表滚动位置：锚点帖子 ID + 列表序号 + 偏移，跨进程持久化。 */
+    public String offlineScrollAnchor() { return sp.getString(K_OFFLINE_SCROLL_ANCHOR, ""); }
+    public int offlineScrollPos() { return sp.getInt(K_OFFLINE_SCROLL_POS, 0); }
+    public int offlineScrollOff() { return sp.getInt(K_OFFLINE_SCROLL_OFF, 0); }
+    public void saveOfflineScroll(String anchorId, int pos, int off) {
+        // Use commit() so the last viewed position survives an immediate process kill.
+        sp.edit().putString(K_OFFLINE_SCROLL_ANCHOR, anchorId == null ? "" : anchorId)
+                .putInt(K_OFFLINE_SCROLL_POS, Math.max(0, pos))
+                .putInt(K_OFFLINE_SCROLL_OFF, off).commit();
+    }
+    public String manualScrollAnchor() { return sp.getString(K_MANUAL_SCROLL_ANCHOR, ""); }
+    public int manualScrollPos() { return sp.getInt(K_MANUAL_SCROLL_POS, 0); }
+    public int manualScrollOff() { return sp.getInt(K_MANUAL_SCROLL_OFF, 0); }
+    public void saveManualScroll(String anchorId, int pos, int off) {
+        sp.edit().putString(K_MANUAL_SCROLL_ANCHOR, anchorId == null ? "" : anchorId)
+                .putInt(K_MANUAL_SCROLL_POS, Math.max(0, pos))
+                .putInt(K_MANUAL_SCROLL_OFF, off).commit();
+    }
+
     /** When true, non-Chinese posts are automatically translated to Simplified Chinese. */
     public boolean autoTranslate() { return sp.getBoolean(K_AUTO_TRANSLATE, true); }
     public void setAutoTranslate(boolean v) { sp.edit().putBoolean(K_AUTO_TRANSLATE, v).apply(); }
+
+    /** 主页与离线下载界面的悬浮回顶滑块：默认开启。 */
+    public boolean backToTopEnabled() { return sp.getBoolean(K_BACK_TO_TOP_ENABLED, true); }
+    public void setBackToTopEnabled(boolean v) { sp.edit().putBoolean(K_BACK_TO_TOP_ENABLED, v).apply(); }
 
     /** When true, tapping X's own bottom-bar Home/Search inside web-reuse tabs returns to XFW's native Home. */
     public boolean tabGuard() { return sp.getBoolean(K_TAB_GUARD, true); }
@@ -263,6 +365,10 @@ public class Prefs {
     public int offlineTextLimit() { return bounded(K_OFFLINE_TEXT_LIMIT, DEF_OFFLINE_TEXT_LIMIT, MIN_OFFLINE_TEXT_LIMIT, MAX_OFFLINE_TEXT_LIMIT); }
     public void setOfflineTextLimit(int v) { putBounded(K_OFFLINE_TEXT_LIMIT, v, MIN_OFFLINE_TEXT_LIMIT, MAX_OFFLINE_TEXT_LIMIT); }
 
+    /** 离线缓存预算（分）：文本 1 / 图片 2 / 视频 5 / 图片+视频混合 6，与主页缓存同一口径。 */
+    public int offlineScoreLimit() { return bounded(K_OFFLINE_SCORE_LIMIT, DEF_OFFLINE_SCORE_LIMIT, MIN_OFFLINE_SCORE_LIMIT, MAX_OFFLINE_SCORE_LIMIT); }
+    public void setOfflineScoreLimit(int v) { putBounded(K_OFFLINE_SCORE_LIMIT, v, MIN_OFFLINE_SCORE_LIMIT, MAX_OFFLINE_SCORE_LIMIT); }
+
     public boolean offlineKeepComments() { return sp.getBoolean(K_OFFLINE_KEEP_COMMENTS, true); }
     public void setOfflineKeepComments(boolean v) { sp.edit().putBoolean(K_OFFLINE_KEEP_COMMENTS, v).apply(); }
 
@@ -317,6 +423,34 @@ public class Prefs {
     public void requestForceRefresh() { sp.edit().putInt(K_FORCE_REFRESH, forceRefreshToken() + 1).apply(); }
 
     public void clearTransient() {
-        sp.edit().remove(K_QUERIES).remove(K_SCROLL_POS).remove(K_SCROLL_OFF).apply();
+        sp.edit().remove(K_QUERIES).remove(K_SCROLL_POS).remove(K_SCROLL_OFF)
+                .remove(K_SELF_SCREEN_NAME).apply();
+    }
+
+    /** 搜索页本地历史（最多 8 条），空搜索不会写入。 */
+    public List<String> searchHistory() {
+        List<String> out = new ArrayList<>();
+        String raw = sp.getString(K_SEARCH_HISTORY, "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String part : raw.split("\n")) {
+            String q = part.trim();
+            if (!q.isEmpty() && !out.contains(q)) out.add(q);
+            if (out.size() >= 8) break;
+        }
+        return out;
+    }
+
+    public void addSearchHistory(String q) {
+        String v = q == null ? "" : q.replace("\n", " ").trim();
+        if (v.isEmpty()) return;
+        List<String> list = searchHistory();
+        list.remove(v);
+        list.add(0, v);
+        while (list.size() > 8) list.remove(list.size() - 1);
+        sp.edit().putString(K_SEARCH_HISTORY, android.text.TextUtils.join("\n", list)).apply();
+    }
+
+    public void clearSearchHistory() {
+        sp.edit().remove(K_SEARCH_HISTORY).apply();
     }
 }

@@ -1,5 +1,8 @@
 package com.xfw.webview;
 
+
+import com.xfw.webview.util.XfwToast;
+import com.xfw.webview.util.ThemeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -22,11 +25,13 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import com.xfw.webview.data.DemoContent;
 import com.xfw.webview.data.FeedStore;
 import com.xfw.webview.data.OfflineActionQueue;
 import com.xfw.webview.data.OfflineStore;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
+import com.xfw.webview.net.OfflineNetworkMonitor;
 import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.ui.TweetAdapter;
 import com.xfw.webview.util.LogBus;
@@ -60,7 +65,25 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     private TextView btnReplySend;
     private View btnBack, btnDetailRefresh, btnDetailDelete, replyBar;
     private boolean offlineMode = false;
+    private boolean demoMode = false;
+    private boolean manualCacheMode = false;
     private boolean offlineTopLevel = false;
+    private boolean offlineDetailComplete = true;
+    private boolean offlineNeedsOnlineFallback = false;
+    private boolean offlineDetailFetched = false;
+    private boolean awaitingOnlineFallback = false;
+    private int offlineFallbackSeq = 0;
+    private int offlineFallbackRetries = 0;
+    private boolean netMonitorAcquired = false;
+    private final Runnable netChangeListener = () -> runOnUiThread(() -> {
+        if (isFinishing() || isDestroyed()) return;
+        updateOfflineReplyBar();
+        if (!offlineMode) return;
+        if (OfflineNetworkMonitor.hasConnectivity(this)) {
+            maybeFetchOnlineDetailFallback();
+            OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
+        }
+    });
 
     private String focalId = "";
     private Tweet focal;
@@ -74,13 +97,16 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeManager.apply(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_detail);
         store = new FeedStore(this);
-        offlineStore = new OfflineStore(this);
+        manualCacheMode = getIntent().getBooleanExtra("manual_cache_mode", false);
+        offlineStore = manualCacheMode ? OfflineStore.manual(this) : new OfflineStore(this);
         prefs = new Prefs(this);
         engine = EngineBus.getEngine();
         offlineMode = getIntent().getBooleanExtra("offline_mode", false);
+        demoMode = getIntent().getBooleanExtra("demo_mode", false);
 
         // Initial tweet passed from the list.
         try {
@@ -88,7 +114,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             if (raw != null) focal = Tweet.fromJson(new JSONObject(raw));
         } catch (Throwable ignored) {}
         if (focal == null) {
-            Toast.makeText(this, "帖子数据无效", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "帖子数据无效");
             finish();
             return;
         }
@@ -136,16 +162,37 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
                     }
                 }
             }
+            offlineDetailComplete = od != null && od.complete;
+            // Local detail is missing / incomplete: still show local first, then fetch online in
+            // the background only when connectivity is confirmed (no silent lock to offline).
+            offlineNeedsOnlineFallback = od == null || !od.complete || od.focal == null
+                    || od.replies == null || od.replies.isEmpty();
             adapter.setItems(items);
             adapter.pauseAutoplay();
             btnDetailRefresh.setVisibility(View.GONE);
             btnDetailDelete.setVisibility(offlineTopLevel ? View.VISIBLE : View.GONE);
             detailRefresh.setEnabled(false);
             detailRefresh.setOnRefreshListener(() -> detailRefresh.setRefreshing(false));
-            boolean canInteract = prefs.offlineInteractions();
-            replyBar.setVisibility(canInteract ? View.VISIBLE : View.GONE);
+            updateOfflineReplyBar();
             btnDetailDelete.setOnClickListener(v -> confirmOfflineDelete());
-            Toast.makeText(this, "离线缓存模式 · 仅显示本地缓存内容", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, manualCacheMode ? "手动缓存 · 仅显示本地缓存内容"
+                    : "离线缓存模式 · 仅显示本地缓存内容");
+        } else if (demoMode) {
+            // 演示详情：免登录、不读写 FeedStore / OfflineStore，不请求 X 接口。
+            demoMode = true;
+            List<Tweet> demoReplies = DemoContent.repliesFor(focal);
+            Set<String> seen = new HashSet<>();
+            seen.add(focalId);
+            for (Tweet r : demoReplies) {
+                if (r != null && r.id != null && seen.add(r.id)) items.add(r);
+            }
+            adapter.setItems(items);
+            btnDetailRefresh.setVisibility(View.GONE);
+            btnDetailDelete.setVisibility(View.GONE);
+            detailRefresh.setEnabled(false);
+            detailRefresh.setOnRefreshListener(() -> detailRefresh.setRefreshing(false));
+            replyInput.setHint("回复这条示例帖（仅本地追加）…");
+            XfwToast.show(this, "演示模式 · 本地示例帖子");
         } else {
             // 普通详情：沿用原来的 FeedStore 缓存与联网刷新逻辑。
             FeedStore.DetailCache cached = store.loadDetail(focalId);
@@ -164,14 +211,14 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         }
 
         btnBack.setOnClickListener(v -> finish());
-        detailRefresh.setColorSchemeColors(0xFF1D9BF0);
-        detailRefresh.setProgressBackgroundColorSchemeColor(0xFF16181C);
+        detailRefresh.setColorSchemeColors(ThemeManager.accent(this));
+        detailRefresh.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
         btnReplySend.setOnClickListener(v -> sendReply());
 
         detailList.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
-                if (offlineMode || dy < 0 || loading || loadingMore) return;
+                if (offlineMode || demoMode || dy < 0 || loading || loadingMore) return;
                 LinearLayoutManager lm = (LinearLayoutManager) rv.getLayoutManager();
                 if (lm == null) return;
                 int last = lm.findLastVisibleItemPosition();
@@ -191,7 +238,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
-                if (offlineMode || newState != RecyclerView.SCROLL_STATE_IDLE) return;
+                if (offlineMode || demoMode || newState != RecyclerView.SCROLL_STATE_IDLE) return;
                 if (!rv.canScrollVertically(1)) {
                     if (bottomCursor.isEmpty()) {
                         long now = System.currentTimeMillis();
@@ -206,10 +253,11 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             }
         });
 
-        if (!offlineMode) EngineBus.setDetailListener(this);
+        EngineBus.setDetailListener(this);
 
         if (getIntent().getBooleanExtra("focus_reply", false)
-                && (!offlineMode || prefs.offlineInteractions())) {
+                && (!offlineMode || prefs.offlineInteractions()
+                || OfflineNetworkMonitor.hasConnectivity(this))) {
             replyInput.requestFocus();
             replyInput.postDelayed(() -> {
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -217,18 +265,115 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             }, 250);
         }
 
-        // Fetch fresh details from the background engine (offline mode never auto-refreshes).
-        if (!offlineMode) detailRefresh.post(this::refreshDetail);
+        // Fetch fresh details from the background engine (offline/demo never auto-refreshes).
+        if (!offlineMode && !demoMode) detailRefresh.post(this::refreshDetail);
+    }
+
+    private void updateOfflineReplyBar() {
+        if (!offlineMode || replyBar == null) return;
+        boolean canInteract = prefs.offlineInteractions() || OfflineNetworkMonitor.hasConnectivity(this);
+        replyBar.setVisibility(canInteract ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Offline detail is always shown first. Only when the local record is missing/incomplete and
+     * connectivity is available do we fetch the live detail as a fallback; local data is kept and
+     * the fallback result is merged in memory without overwriting the offline archive.
+     */
+    private void maybeFetchOnlineDetailFallback() {
+        if (!offlineMode || offlineDetailFetched || awaitingOnlineFallback || !offlineNeedsOnlineFallback) return;
+        if (isFinishing() || isDestroyed()) return;
+        if (!OfflineNetworkMonitor.hasConnectivity(this)) return;
+        if (engine == null) engine = EngineBus.getEngine();
+        if (engine == null || !engine.isHookReady()) {
+            if (offlineFallbackRetries < 4) {
+                offlineFallbackRetries++;
+                LogBus.add("offline detail fallback waiting engine: " + focalId + " retry=" + offlineFallbackRetries);
+                main.postDelayed(this::maybeFetchOnlineDetailFallback, 1500);
+            }
+            return;
+        }
+        awaitingOnlineFallback = true;
+        offlineFallbackRetries = 0;
+        final int seq = ++offlineFallbackSeq;
+        LogBus.add("offline detail fallback online: " + focalId);
+        try {
+            engine.fetchDetail(focalId, null, (ok, err, method) -> main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!ok && offlineFallbackSeq == seq) {
+                    awaitingOnlineFallback = false;
+                    LogBus.add("offline detail fallback request failed: " + err);
+                }
+            }));
+        } catch (Throwable t) {
+            awaitingOnlineFallback = false;
+            LogBus.add("offline detail fallback error: " + t);
+            return;
+        }
+        main.postDelayed(() -> {
+            if (offlineFallbackSeq == seq && awaitingOnlineFallback) {
+                awaitingOnlineFallback = false;
+                LogBus.add("offline detail fallback timeout: " + focalId);
+            }
+        }, 25000);
+    }
+
+    private void handleOfflineOnlinePayload(JSONObject payload) {
+        if (payload == null) { awaitingOnlineFallback = false; return; }
+        String fid = payload.optString("focalId", "");
+        if (!fid.isEmpty() && !fid.equals(focalId)) return;
+        if (fid.isEmpty() && !containsTweet(payload, focalId)) return;
+        JSONArray arr = payload.optJSONArray("tweets");
+        if (arr == null) { awaitingOnlineFallback = false; return; }
+        List<Tweet> tweets = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) tweets.add(Tweet.fromJson(o));
+        }
+        Tweet newFocal = null;
+        List<Tweet> onlineReplies = new ArrayList<>();
+        for (Tweet t : tweets) {
+            if (t == null || t.id == null) continue;
+            if (t.id.equals(focalId)) newFocal = t;
+            else onlineReplies.add(t);
+        }
+        if (newFocal == null && onlineReplies.isEmpty()) {
+            awaitingOnlineFallback = false;
+            return;
+        }
+        if (newFocal != null) focal = newFocal;
+        Set<String> seen = new HashSet<>();
+        seen.add(focalId);
+        List<Tweet> merged = new ArrayList<>();
+        // Keep local/pending replies first, then append missing replies from the live payload.
+        for (int i = 1; i < items.size(); i++) {
+            Tweet r = items.get(i);
+            if (r != null && r.id != null && seen.add(r.id)) merged.add(r);
+        }
+        for (Tweet r : onlineReplies) {
+            if (r != null && r.id != null && seen.add(r.id)) merged.add(r);
+        }
+        items.clear();
+        items.add(focal);
+        items.addAll(merged);
+        adapter.setItems(items);
+        awaitingOnlineFallback = false;
+        offlineDetailFetched = true;
+        offlineFallbackSeq++;
+        loading = false;
+        detailRefresh.setRefreshing(false);
+        LogBus.add("offline detail online fallback applied: replies=" + merged.size()
+                + " focalUpdated=" + (newFocal != null));
     }
 
     private void refreshDetail() {
-        if (offlineMode) {
+        if (offlineMode || demoMode) {
             detailRefresh.setRefreshing(false);
             return;
         }
         if (engine == null) {
             detailRefresh.setRefreshing(false);
-            Toast.makeText(this, "后台引擎未就绪", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "后台引擎未就绪");
             return;
         }
         if (loading) {
@@ -243,7 +388,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             if (!ok && loading && seq == loadSeq) {
                 loading = false;
                 detailRefresh.setRefreshing(false);
-                Toast.makeText(this, "加载评论失败：" + err, Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "加载评论失败：" + err);
             }
         });
         main.postDelayed(() -> {
@@ -255,14 +400,14 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     }
 
     private void loadMoreReplies() {
-        if (offlineMode || engine == null || bottomCursor.isEmpty()) return;
+        if (offlineMode || demoMode || engine == null || bottomCursor.isEmpty()) return;
         final int seq = ++loadMoreSeq;
         loadingMore = true;
         engine.fetchDetail(focalId, bottomCursor, (ok, err, method) -> {
             if (seq != loadMoreSeq) return;
             if (!ok) {
                 loadingMore = false;
-                Toast.makeText(this, "加载更多失败：" + err, Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "加载更多失败：" + err);
                 if (err != null && err.contains("没有更多内容")) {
                     long now = System.currentTimeMillis();
                     if (now - lastBottomRefreshAt > 6000) {
@@ -274,12 +419,17 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         });
         main.postDelayed(() -> {
             if (seq == loadMoreSeq) loadingMore = false;
-        }, 12000);
+        }, 25000);
     }
 
     @Override
     public void onDetailPayload(JSONObject payload) {
-        if (offlineMode) return;
+        if (demoMode) return;
+        if (offlineMode) {
+            if (!awaitingOnlineFallback) return;
+            handleOfflineOnlinePayload(payload);
+            return;
+        }
         String fid = payload.optString("focalId", "");
         if (!fid.isEmpty() && !fid.equals(focalId)) {
             // Also support payload without focalId matching when the focal tweet is in the payload.
@@ -342,7 +492,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         LogBus.add("detail payload: total=" + items.size() + " append=" + append
                 + " hasMore=" + !bottomCursor.isEmpty());
         if (emptyAppend) {
-            Toast.makeText(this, bottomCursor.isEmpty() ? "已加载全部评论" : "本页没有新评论", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, bottomCursor.isEmpty() ? "已加载全部评论" : "本页没有新评论");
         }
     }
 
@@ -359,7 +509,11 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     private void sendReply() {
         final String txt = replyInput.getText().toString().trim();
         if (txt.isEmpty()) {
-            Toast.makeText(this, R.string.reply_empty, Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, R.string.reply_empty);
+            return;
+        }
+        if (demoMode) {
+            sendDemoReply(txt);
             return;
         }
         if (offlineMode) {
@@ -367,32 +521,33 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             return;
         }
         if (engine == null) {
-            Toast.makeText(this, "后台引擎未就绪", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "后台引擎未就绪");
             return;
         }
         btnReplySend.setEnabled(false);
         engine.reply(focalId, txt, (ok, err, method) -> {
             btnReplySend.setEnabled(true);
             if (ok) {
-                Toast.makeText(this, R.string.reply_sent, Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, R.string.reply_sent);
                 replyInput.setText("");
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) imm.hideSoftInputFromWindow(replyInput.getWindowToken(), 0);
                 main.postDelayed(this::refreshDetail, 1500);
             } else {
-                Toast.makeText(this, "回复失败：" + err, Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "回复失败：" + err);
             }
         });
     }
 
     private void sendOfflineReply(String txt) {
-        if (!prefs.offlineInteractions()) {
-            Toast.makeText(this, R.string.offline_comment_disabled, Toast.LENGTH_SHORT).show();
+        boolean connected = OfflineNetworkMonitor.hasConnectivity(this);
+        if (!connected && !prefs.offlineInteractions()) {
+            XfwToast.show(this, R.string.offline_comment_disabled);
             return;
         }
         final String localId = OfflineActionQueue.enqueueReply(this, focalId, txt);
         if (localId == null) {
-            Toast.makeText(this, R.string.offline_queue_full, Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, R.string.offline_queue_full);
             return;
         }
         Tweet local = new Tweet();
@@ -409,42 +564,69 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         replyInput.setText("");
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(replyInput.getWindowToken(), 0);
-        Toast.makeText(this, R.string.offline_reply_queued, Toast.LENGTH_SHORT).show();
+        XfwToast.show(this, R.string.offline_reply_queued);
         OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
+    }
+
+    private void sendDemoReply(String txt) {
+        Tweet local = new Tweet();
+        local.id = "demo-local-" + System.currentTimeMillis();
+        local.conversationId = focalId;
+        local.inReplyToTweetId = focalId;
+        local.inReplyToScreenName = focal == null ? "" : focal.screenName;
+        local.text = txt;
+        local.name = "演示访客";
+        local.screenName = "demo_guest";
+        local.avatar = "asset:///demo/demo_avatar_chenxi.jpg";
+        local.createdAt = java.time.Instant.now().toString();
+        local.lang = "zh";
+        items.add(local);
+        adapter.appendItems(Collections.singletonList(local));
+        if (focal != null) {
+            focal.replyCount = Math.max(0, focal.replyCount + 1);
+            notifyChanged(focal);
+        }
+        replyInput.setText("");
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(replyInput.getWindowToken(), 0);
+        XfwToast.show(this, "演示模式：回复已追加到本地列表");
     }
 
     private void confirmOfflineDelete() {
         new AlertDialog.Builder(this, R.style.XfwDialog)
-                .setTitle(R.string.offline_delete_title)
-                .setMessage(R.string.offline_delete_msg)
+                .setTitle(manualCacheMode ? R.string.manual_delete_title : R.string.offline_delete_title)
+                .setMessage(manualCacheMode ? R.string.manual_delete_msg : R.string.offline_delete_msg)
                 .setPositiveButton(R.string.offline_clean_confirm, (d, w) -> deleteCurrentOffline())
                 .setNegativeButton(R.string.cancel, null)
                 .show();
     }
 
     private void deleteCurrentOffline() {
-        boolean removed = offlineStore.deleteTweet(focalId);
-        if (!removed) {
-            Toast.makeText(this, "未找到这条离线缓存", Toast.LENGTH_SHORT).show();
+        if (manualCacheMode && ManualCacheManager.get(this).isRunning()) {
+            XfwToast.show(this, R.string.manual_busy_delete);
             return;
         }
-        OfflineActionQueue.removeForTweets(this, Collections.singletonList(focalId));
+        boolean removed = offlineStore.deleteTweet(focalId);
+        if (!removed) {
+            XfwToast.show(this, manualCacheMode ? "未找到这条手动缓存" : "未找到这条离线缓存");
+            return;
+        }
+        boolean alsoInOther = false;
+        try {
+            OfflineStore other = manualCacheMode ? new OfflineStore(this) : OfflineStore.manual(this);
+            alsoInOther = other.loadDetail(focalId) != null;
+        } catch (Throwable ignored) {}
+        if (!alsoInOther) {
+            OfflineActionQueue.removeForTweets(this, Collections.singletonList(focalId));
+        }
         cleanupOfflineImages();
-        Toast.makeText(this, R.string.offline_delete_done, Toast.LENGTH_SHORT).show();
+        XfwToast.show(this, manualCacheMode ? R.string.manual_delete_done : R.string.offline_delete_done);
         finish();
     }
 
     private void cleanupOfflineImages() {
-        OfflineStore.Data data = offlineStore.load();
-        Set<String> keep = new LinkedHashSet<>();
-        // 按剩余缓存实际引用的 URL 保留离线图片，避免误删仍被旧帖子引用的头像。
-        for (Tweet t : data.tweets) collectOfflineMediaUrls(t, keep, true);
-        for (OfflineStore.Detail det : data.details.values()) {
-            if (det == null) continue;
-            if (det.focal != null) collectOfflineMediaUrls(det.focal, keep, true);
-            for (Tweet r : det.replies) collectOfflineMediaUrls(r, keep, true);
-        }
-        ImageLoader.get(this).retainOnlyOffline(keep);
+        // 默认缓存与手动缓存共用媒体目录，统一按两边剩余引用清理，避免误删另一空间资源。
+        OfflineCacheManager.get(this).cleanupOrphanImages(offlineStore.load(), manualCacheMode);
     }
 
     private static void collectOfflineMediaUrls(Tweet t, Set<String> out, boolean includeAuthor) {
@@ -476,6 +658,8 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         Intent i = new Intent(this, TweetDetailActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         if (offlineMode) i.putExtra("offline_mode", true);
+        if (manualCacheMode) i.putExtra("manual_cache_mode", true);
+        if (demoMode) i.putExtra("demo_mode", true);
         startActivity(i);
     }
 
@@ -484,11 +668,13 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         if (t == null) return;
         String sn = t.screenName == null ? "" : t.screenName.trim();
         if (sn.isEmpty()) {
-            Toast.makeText(this, "这条内容未保存作者信息", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "这条内容未保存作者信息");
             return;
         }
         Intent i = new Intent(this, ProfileActivity.class);
         i.putExtra(ProfileActivity.EXTRA_SCREEN_NAME, sn);
+        if (demoMode) i.putExtra("demo_mode", true);
+        ProfileActivity.putSeedExtras(i, t);
         startActivity(i);
     }
 
@@ -512,6 +698,11 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             toggleOffline(t, kind, want);
             return;
         }
+        if (demoMode) {
+            applyLocal(t, kind, want);
+            notifyChanged(t);
+            return; // 演示：只改本地内存状态
+        }
         applyLocal(t, kind, want);
         notifyChanged(t);
         persist();
@@ -526,27 +717,39 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     }
 
     private void toggleOffline(Tweet t, String kind, boolean want) {
-        if (!"like".equals(kind)) {
-            Toast.makeText(this, R.string.offline_only_like_reply, Toast.LENGTH_SHORT).show();
+        if (t == null || t.id == null) return;
+        boolean connected = OfflineNetworkMonitor.hasConnectivity(this);
+        if (!"like".equals(kind) && !"bookmark".equals(kind)) {
+            XfwToast.show(this, R.string.offline_only_like_reply);
             return;
         }
-        if (!prefs.offlineInteractions()) {
-            Toast.makeText(this, R.string.offline_like_disabled, Toast.LENGTH_SHORT).show();
-            return;
+        if (!connected) {
+            // No connectivity: original offline rule — only like is accepted, and only when the
+            // "offline interactions" switch is on; never fall back online.
+            if (!"like".equals(kind)) {
+                XfwToast.show(this, R.string.offline_only_like_reply);
+                return;
+            }
+            if (!prefs.offlineInteractions()) {
+                XfwToast.show(this, R.string.offline_like_disabled);
+                return;
+            }
         }
         applyLocal(t, kind, want);
         notifyChanged(t);
         persistOffline();
-        boolean queued = OfflineActionQueue.enqueueLike(this, t.id, want);
+        boolean queued = "bookmark".equals(kind)
+                ? OfflineActionQueue.enqueueBookmark(this, t.id, want)
+                : OfflineActionQueue.enqueueLike(this, t.id, want);
         if (!queued) {
             applyLocal(t, kind, !want);
             notifyChanged(t);
             persistOffline();
-            Toast.makeText(this, R.string.offline_queue_full, Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, R.string.offline_queue_full);
             return;
         }
         offlineStore.updateTweetAction(t.id, kind, want);
-        Toast.makeText(this, "已点赞并加入同步队列", Toast.LENGTH_SHORT).show();
+        XfwToast.show(this, "bookmark".equals(kind) ? "已收藏并加入同步队列" : "已点赞并加入同步队列");
         OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
     }
 
@@ -555,8 +758,8 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             applyLocal(t, kind, !want);
             notifyChanged(t);
             persist();
-            Toast.makeText(this, getString(R.string.action_failed,
-                    (err != null && err.contains("缺少接口编号")) ? getString(R.string.action_need_api) : err), Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, getString(R.string.action_failed,
+                    (err != null && err.contains("缺少接口编号")) ? getString(R.string.action_need_api) : err));
         }
     }
 
@@ -586,6 +789,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     private void persist() {
         if (items.isEmpty()) return;
+        if (demoMode) return;
         if (offlineMode) {
             persistOffline();
             return;
@@ -596,7 +800,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     private void persistOffline() {
         if (items.isEmpty()) return;
-        offlineStore.saveDetail(focalId, focal, new ArrayList<>(items.subList(1, items.size())), true);
+        // Preserve the archive completeness flag; a partial local detail must remain eligible for
+        // online fallback after a like/bookmark update.
+        offlineStore.saveDetail(focalId, focal, new ArrayList<>(items.subList(1, items.size())),
+                offlineDetailComplete);
     }
 
     @Override
@@ -612,12 +819,19 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         Intent i = new Intent(this, MediaViewerActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         i.putExtra("index", index);
+        if (offlineMode) i.putExtra("offline_mode", true);
+        if (manualCacheMode) i.putExtra("manual_cache_mode", true);
+        if (demoMode) i.putExtra("demo_mode", true);
         startActivity(i);
     }
 
     @Override
     public void onLink(Tweet t, String url) {
         if (url == null || url.isEmpty()) return;
+        if (demoMode) {
+            XfwToast.show(this, "演示模式不打开外部链接");
+            return;
+        }
         Intent i = new Intent(this, WebBrowserActivity.class);
         i.putExtra("url", url);
         startActivity(i);
@@ -625,14 +839,24 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     public void onTranslate(Tweet t) {
+        if (demoMode) {
+            if (t != null && t.translation != null && !t.translation.isEmpty()) {
+                t.showTranslation = true;
+                notifyChanged(t);
+            } else {
+                XfwToast.show(this, "演示模式不联网翻译，示例帖已内置译文");
+            }
+            return;
+        }
         if (offlineMode) {
-            Toast.makeText(this, "离线缓存模式暂不支持翻译", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "离线缓存模式暂不支持翻译");
             return;
         }
         translateTweet(t, true);
     }
 
     private void autoTranslateList(List<Tweet> list) {
+        if (demoMode) return;
         if (list == null || !prefs.autoTranslate()) return;
         TranslationService ts = TranslationService.get(this);
         if (ts.isAutoPausedGlobally()) return;
@@ -650,8 +874,17 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     }
 
     private void translateTweet(final Tweet t, final boolean userInit) {
+        if (demoMode) {
+            if (t != null && t.translation != null && !t.translation.isEmpty()) {
+                t.showTranslation = true;
+                notifyChanged(t);
+            } else if (userInit) {
+                XfwToast.show(this, "演示模式不联网翻译，示例帖已内置译文");
+            }
+            return;
+        }
         if (t == null || t.text == null || t.text.trim().isEmpty()) {
-            if (userInit) Toast.makeText(this, "没有可翻译的文字", Toast.LENGTH_SHORT).show();
+            if (userInit) XfwToast.show(this, "没有可翻译的文字");
             return;
         }
         if (t.translation != null && !t.translation.isEmpty()) {
@@ -660,7 +893,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
             return;
         }
         if (t.translating && !userInit) return;
-        if (userInit) Toast.makeText(this, t.translating ? "正在切换快速翻译…" : "正在翻译…", Toast.LENGTH_SHORT).show();
+        if (userInit) XfwToast.show(this, t.translating ? "正在切换快速翻译…" : "正在翻译…");
         t.translating = true;
         t.translationError = "";
         notifyChanged(t);
@@ -673,7 +906,7 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
                 t.translationError = "";
             } else {
                 t.translationError = err == null ? "未知错误" : err;
-                if (userInit) Toast.makeText(this, "翻译失败：" + t.translationError, Toast.LENGTH_SHORT).show();
+                if (userInit) XfwToast.show(this, "翻译失败：" + t.translationError);
             }
             notifyChanged(t);
             persist();
@@ -685,6 +918,10 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
 
     @Override
     public void onShare(Tweet t) {
+        if (demoMode) {
+            XfwToast.show(this, "演示模式不分享外部链接");
+            return;
+        }
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
         i.putExtra(Intent.EXTRA_TEXT, t.statusUrl());
@@ -698,17 +935,26 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
         menu.getMenu().add(0, 2, 1, R.string.share);
         menu.getMenu().add(0, 3, 2, "复制帖子链接");
         menu.getMenu().add(0, 4, 3, (t.translation != null && !t.translation.isEmpty() && t.showTranslation) ? "隐藏翻译" : "翻译帖子");
+        menu.getMenu().add(0, 5, 4, R.string.manual_add_menu);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 4) {
+            if (item.getItemId() == 5) {
+                if (demoMode) XfwToast.show(this, "演示内容已内置，无需手动缓存");
+                else ManualCacheManager.cacheFromMenu(TweetDetailActivity.this, t);
+                return true;
+            } else if (item.getItemId() == 4) {
                 if (t.translation != null && !t.translation.isEmpty()) {
                     t.showTranslation = !t.showTranslation;
                     notifyChanged(t);
-                    persist();
+                    if (!demoMode) persist();
                 } else {
                     onTranslate(t);
                 }
                 return true;
             } else if (item.getItemId() == 1) {
+                if (demoMode) {
+                    XfwToast.show(this, "演示模式不打开外部链接");
+                    return true;
+                }
                 Intent ib = new Intent(TweetDetailActivity.this, WebBrowserActivity.class);
                 ib.putExtra("url", t.statusUrl());
                 startActivity(ib);
@@ -718,8 +964,13 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
                 return true;
             } else if (item.getItemId() == 3) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (demoMode) {
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.text == null ? "" : t.text));
+                    XfwToast.show(this, "已复制示例帖文案");
+                    return true;
+                }
                 if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.statusUrl()));
-                Toast.makeText(this, "已复制链接", Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "已复制链接");
                 return true;
             }
             return false;
@@ -730,18 +981,40 @@ public class TweetDetailActivity extends AppCompatActivity implements TweetAdapt
     @Override
     protected void onResume() {
         super.onResume();
+        if (offlineMode) {
+            if (!netMonitorAcquired) {
+                netMonitorAcquired = true;
+                OfflineNetworkMonitor.addListener(netChangeListener);
+                OfflineNetworkMonitor.acquire(this);
+            }
+            updateOfflineReplyBar();
+            maybeFetchOnlineDetailFallback();
+            if (OfflineNetworkMonitor.hasConnectivity(this)) {
+                OfflineActionQueue.flushIfPossible(this, EngineBus.getEngine(), null);
+            }
+        }
         if (adapter != null && !offlineMode) adapter.resumeAutoplay();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        if (offlineMode && netMonitorAcquired) {
+            netMonitorAcquired = false;
+            OfflineNetworkMonitor.removeListener(netChangeListener);
+            OfflineNetworkMonitor.release();
+        }
         if (adapter != null) adapter.pauseAutoplay();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (netMonitorAcquired) {
+            netMonitorAcquired = false;
+            OfflineNetworkMonitor.removeListener(netChangeListener);
+            OfflineNetworkMonitor.release();
+        }
         if (adapter != null) adapter.pauseAutoplay();
         EngineBus.clearDetailListener(this);
     }

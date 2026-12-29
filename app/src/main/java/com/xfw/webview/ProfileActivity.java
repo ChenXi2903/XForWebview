@@ -1,5 +1,8 @@
 package com.xfw.webview;
 
+
+import com.xfw.webview.util.XfwToast;
+import com.xfw.webview.util.ThemeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -28,6 +31,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import com.xfw.webview.data.DemoContent;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
 import com.xfw.webview.ui.ImageLoader;
@@ -56,6 +60,17 @@ public class ProfileActivity extends AppCompatActivity
 
     public static final String EXTRA_SCREEN_NAME = "screen_name";
     public static final String EXTRA_DISPLAY_NAME = "display_name";
+    public static final String EXTRA_AVATAR = "avatar";
+    public static final String EXTRA_VERIFIED = "verified";
+
+    /** Pass the author fields already held by a feed/detail card so the profile header can
+     *  paint avatar + display name on the very first frame instead of a blank placeholder. */
+    public static void putSeedExtras(Intent i, Tweet t) {
+        if (i == null || t == null) return;
+        if (!TextUtils.isEmpty(t.name)) i.putExtra(EXTRA_DISPLAY_NAME, t.name);
+        if (!TextUtils.isEmpty(t.avatar)) i.putExtra(EXTRA_AVATAR, t.avatar);
+        i.putExtra(EXTRA_VERIFIED, t.verified);
+    }
 
     private Prefs prefs;
     private EngineController engine;
@@ -68,6 +83,10 @@ public class ProfileActivity extends AppCompatActivity
     private TextView tvState, btnRetry, tvTitle, tvSubtitle;
 
     private final List<Tweet> tweets = new ArrayList<>();
+    private final List<Tweet> allTweets = new ArrayList<>();
+    private final List<Tweet> demoAll = new ArrayList<>();
+    private boolean demoMode = false;
+    private int profileTab = 0; // 0 帖子 / 1 回复 / 2 媒体 / 3 喜欢
     private Tweet profile = new Tweet();
     private String screenName = "";
     private String bottomCursor = "";
@@ -75,6 +94,7 @@ public class ProfileActivity extends AppCompatActivity
     private boolean loadingMore = false;
     private boolean followBusy = false;
     private boolean firstDataShown = false;
+    private boolean hasPrefill = false;
     private int moreSeq = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable timeoutRunnable;
@@ -84,10 +104,13 @@ public class ProfileActivity extends AppCompatActivity
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeManager.apply(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_profile);
         prefs = new Prefs(this);
+        demoMode = getIntent().getBooleanExtra("demo_mode", false);
         screenName = normalizeScreenName(getIntent().getStringExtra(EXTRA_SCREEN_NAME));
+        if (screenName.isEmpty() && demoMode) screenName = "ChenXi_XFW";
         if (screenName.isEmpty()) {
             screenName = normalizeScreenName(prefs.selfScreenName());
         }
@@ -124,7 +147,8 @@ public class ProfileActivity extends AppCompatActivity
             }
         });
         refreshLayout.setOnRefreshListener(this::refreshProfile);
-        refreshLayout.setColorSchemeColors(0xFF1D9BF0);
+        refreshLayout.setColorSchemeColors(ThemeManager.accent(this));
+        refreshLayout.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
 
         if (screenName.isEmpty()) {
             tvTitle.setText("个人主页");
@@ -132,11 +156,59 @@ public class ProfileActivity extends AppCompatActivity
             return;
         }
 
-        tvTitle.setText(screenName);
-        tvSubtitle.setVisibility(View.VISIBLE);
-        tvSubtitle.setText("@" + screenName);
-        showLoading("正在加载个人主页…");
+        String seedName = getIntent().getStringExtra(EXTRA_DISPLAY_NAME);
+        String seedAvatar = getIntent().getStringExtra(EXTRA_AVATAR);
+        boolean seedVerified = getIntent().getBooleanExtra(EXTRA_VERIFIED, false);
+        seedName = seedName == null ? "" : seedName.trim();
+        seedAvatar = seedAvatar == null ? "" : seedAvatar.trim();
+        if (!seedName.isEmpty() || !seedAvatar.isEmpty()) {
+            hasPrefill = true;
+            Tweet seed = new Tweet();
+            seed.isUser = true;
+            seed.screenName = screenName;
+            seed.name = seedName;
+            seed.avatar = seedAvatar;
+            seed.verified = seedVerified;
+            profile = seed;
+        }
+
+        if (hasPrefill) {
+            // 先用帖子卡片里已有的头像/昵称把资料头撑起来，其余字段和帖子继续异步加载。
+            tvTitle.setText(!profile.name.isEmpty() ? profile.name : screenName);
+            tvSubtitle.setVisibility(View.VISIBLE);
+            tvSubtitle.setText("@" + screenName);
+            stateBox.setVisibility(View.GONE);
+            refreshLayout.setRefreshing(true);
+            LogBus.add("profile: prefilled @" + screenName + " name=" + !profile.name.isEmpty()
+                    + " avatar=" + !profile.avatar.isEmpty());
+        } else {
+            tvTitle.setText(screenName);
+            tvSubtitle.setVisibility(View.VISIBLE);
+            tvSubtitle.setText("@" + screenName);
+            showLoading("正在加载个人主页…");
+        }
+        if (demoMode) {
+            loadDemoProfile();
+            return;
+        }
         startEngine();
+    }
+
+    private void loadDemoProfile() {
+        hasPrefill = true;
+        demoMode = true;
+        profile = DemoContent.profileFor(screenName);
+        if (profile.screenName != null && !profile.screenName.isEmpty()) screenName = profile.screenName;
+        demoAll.clear();
+        demoAll.addAll(DemoContent.allTweets());
+        allTweets.clear();
+        firstDataShown = true;
+        stateBox.setVisibility(View.GONE);
+        refreshLayout.setRefreshing(false);
+        applyProfile(profile, false, true);
+        headerAdapter.notifyItemChanged(0);
+        applyCurrentTab();
+        LogBus.add("profile: demo local @" + screenName + " tab=" + profileTab);
     }
 
     private static String normalizeScreenName(String raw) {
@@ -161,6 +233,10 @@ public class ProfileActivity extends AppCompatActivity
 
     private void retryLoad() {
         if (screenName.isEmpty()) return;
+        if (demoMode) {
+            loadDemoProfile();
+            return;
+        }
         if (engine == null) {
             startEngine();
             return;
@@ -168,8 +244,9 @@ public class ProfileActivity extends AppCompatActivity
         showLoading("正在重新加载个人主页…");
         pendingAppendTag = "";
         bottomCursor = "";
-        profile = new Tweet();
+        profile = seedOnlyProfile(profile);
         tweets.clear();
+        allTweets.clear();
         tweetAdapter.setItems(new ArrayList<>());
         firstDataShown = false;
         profileFallbackTries = 0;
@@ -180,6 +257,12 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void refreshProfile() {
+        if (demoMode) {
+            refreshLayout.setRefreshing(false);
+            applyProfile(profile, true, true);
+            XfwToast.show(this, "演示模式使用本地示例资料");
+            return;
+        }
         if (engine == null || screenName.isEmpty()) {
             refreshLayout.setRefreshing(false);
             return;
@@ -187,8 +270,9 @@ public class ProfileActivity extends AppCompatActivity
         pendingAppendTag = "";
         bottomCursor = "";
         loadingMore = false;
-        profile = new Tweet();
+        profile = seedOnlyProfile(profile);
         tweets.clear();
+        allTweets.clear();
         tweetAdapter.setItems(new ArrayList<>());
         firstDataShown = false;
         profileFallbackTries = 0;
@@ -218,7 +302,25 @@ public class ProfileActivity extends AppCompatActivity
         }
     }
 
+    /** Keep the prefilled identity (avatar/name/verified) across refresh/retry resets. */
+    private Tweet seedOnlyProfile(Tweet prev) {
+        Tweet t = new Tweet();
+        t.isUser = true;
+        t.screenName = screenName;
+        if (prev != null) {
+            t.name = prev.name == null ? "" : prev.name;
+            t.avatar = prev.avatar == null ? "" : prev.avatar;
+            t.verified = prev.verified;
+        }
+        return t;
+    }
+
     private void showLoading(String text) {
+        if (hasPrefill) {
+            // 已有预填资料时不盖全屏遮罩，只用顶部小转圈提示还在补全资料。
+            refreshLayout.setRefreshing(true);
+            return;
+        }
         stateBox.setVisibility(View.VISIBLE);
         progress.setVisibility(View.VISIBLE);
         tvState.setText(text);
@@ -226,6 +328,12 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void showError(String text) {
+        if (hasPrefill) {
+            refreshLayout.setRefreshing(false);
+            LogBus.add("profile: keep prefilled header, load issue: " + text);
+            XfwToast.show(this, text);
+            return;
+        }
         stateBox.setVisibility(View.VISIBLE);
         progress.setVisibility(View.GONE);
         tvState.setText(text);
@@ -233,7 +341,7 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void hideState() {
-        if (firstDataShown) stateBox.setVisibility(View.GONE);
+        if (firstDataShown || hasPrefill) stateBox.setVisibility(View.GONE);
     }
 
     private void applyProfile(Tweet p, boolean fromRefresh, boolean trusted) {
@@ -249,12 +357,20 @@ public class ProfileActivity extends AppCompatActivity
             screenName = p.screenName;
         }
         if (profile == null) profile = new Tweet();
+        String prevName = profile.name == null ? "" : profile.name;
+        String prevAvatar = profile.avatar == null ? "" : profile.avatar;
+        boolean prevVerified = profile.verified;
         boolean wasFollowing = profile.following;
         Tweet merged = p;
         // Keep optimistic/previous following state if this payload did not provide it.
         if (!p.following && wasFollowing && followBusy) merged.following = true;
+        // Never regress a prefilled/previous avatar or name to an empty placeholder.
+        if (merged.name == null || merged.name.isEmpty()) merged.name = prevName;
+        if (merged.avatar == null || merged.avatar.isEmpty()) merged.avatar = prevAvatar;
+        if (!trusted && prevVerified) merged.verified = true;
         profile = merged;
         firstDataShown = true;
+        refreshLayout.setRefreshing(false);
         screenName = profile.screenName;
         LogBus.add("profile: applied @" + profile.screenName + " name=" + profile.name
                 + " followers=" + profile.followersCount + " tweets=" + profile.tweetCount
@@ -273,6 +389,7 @@ public class ProfileActivity extends AppCompatActivity
 
     @Override
     public void onEngineReady(String url, boolean hasAuth) {
+        if (demoMode) return;
         LogBus.add("profile: engine ready auth=" + hasAuth + " url=" + url);
         if (!hasAuth) {
             cancelTimeout();
@@ -311,6 +428,7 @@ public class ProfileActivity extends AppCompatActivity
 
     @Override
     public void onGraphQLData(String op, JSONObject payload) {
+        if (demoMode) return;
         if (payload == null) return;
         try {
             JSONObject pj = payload.optJSONObject("profile");
@@ -320,8 +438,14 @@ public class ProfileActivity extends AppCompatActivity
                 LogBus.add("profile: gql op=" + op + " profile sn=@" + p.screenName
                         + " isUser=" + p.isUser + " hasTweets=" + (payload.optJSONArray("tweets") != null));
                 if (p.isUser && p.screenName != null && !p.screenName.isEmpty()) {
-                    applyProfile(p, false, trusted);
-                    if ("Viewer".equals(op)) prefs.setSelfScreenName(p.screenName);
+                    if ("Viewer".equals(op)) {
+                        prefs.setSelfScreenName(p.screenName);
+                    } else if (trusted || (profile == null
+                            && ("UserTweets".equals(op) || "UserOriginalsTimeline".equals(op)))) {
+                        // Only UserByScreenName is authoritative for relationship/follow state;
+                        // other GraphQL payloads can carry a partial author/user object.
+                        applyProfile(p, false, trusted);
+                    }
                 }
             } else if ("UserByScreenName".equals(op)) {
                 LogBus.add("profile: gql UserByScreenName without profile field");
@@ -343,7 +467,7 @@ public class ProfileActivity extends AppCompatActivity
                     profile.following = "CreateFriendship".equals(op);
                     followBusy = false;
                     headerAdapter.notifyItemChanged(0);
-                    Toast.makeText(this, profile.following ? "已关注 @" + profile.screenName : "已取消关注 @" + profile.screenName, Toast.LENGTH_SHORT).show();
+                    XfwToast.show(this, profile.following ? "已关注 @" + profile.screenName : "已取消关注 @" + profile.screenName);
                 }
             }
 
@@ -363,15 +487,14 @@ public class ProfileActivity extends AppCompatActivity
                     pendingAppendTag = "";
                 } else {
                     List<Tweet> incoming = parseTweets(payload.optJSONArray("tweets"));
-                    tweets.clear();
-                    tweets.addAll(dedupe(incoming));
-                    tweetAdapter.setItems(new ArrayList<>(tweets));
+                    allTweets.clear();
+                    allTweets.addAll(dedupe(incoming));
+                    applyCurrentTab();
                     bottomCursor = payload.optString("bottomCursor", "");
                     firstDataShown = true;
                     hideState();
                     refreshLayout.setRefreshing(false);
                     cancelTimeout();
-                    autoTranslateVisible();
                 }
                 LogBus.add("profile: timeline op=" + op + " count=" + (payload.optJSONArray("tweets") == null ? 0 : payload.optJSONArray("tweets").length())
                         + " append=" + append + " bottom=" + !bottomCursor.isEmpty());
@@ -405,16 +528,106 @@ public class ProfileActivity extends AppCompatActivity
     private void appendTweets(List<Tweet> incoming) {
         if (incoming == null || incoming.isEmpty()) return;
         Set<String> seen = new HashSet<>();
-        for (Tweet t : tweets) seen.add(t.id);
-        List<Tweet> added = new ArrayList<>();
+        for (Tweet t : allTweets) seen.add(t.id);
+        boolean changed = false;
         for (Tweet t : incoming) {
-            if (seen.add(t.id)) added.add(t);
+            if (t != null && t.id != null && seen.add(t.id)) {
+                allTweets.add(t);
+                changed = true;
+            }
         }
-        if (!added.isEmpty()) {
-            tweets.addAll(added);
-            tweetAdapter.appendItems(added);
-            autoTranslateVisible();
+        if (changed) applyCurrentTab();
+    }
+
+    // ---------------- Header tabs & local filtering ----------------
+
+    private void selectProfileTab(int tab) {
+        if (tab == profileTab) return;
+        profileTab = tab;
+        headerAdapter.notifyItemChanged(0);
+        applyCurrentTab();
+        if (list != null) list.scrollToPosition(0);
+        if (!demoMode && tab == 3 && tweets.isEmpty()) {
+            XfwToast.show(this, "当前主页数据里没有喜欢列表，仅展示已加载内容");
         }
+    }
+
+    private void applyCurrentTab() {
+        List<Tweet> visible;
+        if (demoMode) {
+            visible = buildDemoTab(profileTab);
+        } else {
+            visible = new ArrayList<>();
+            if (profileTab == 0) {
+                visible.addAll(allTweets);
+            } else if (profileTab == 1) {
+                for (Tweet t : allTweets) {
+                    if (t == null) continue;
+                    boolean isReply = (t.inReplyToTweetId != null && !t.inReplyToTweetId.isEmpty())
+                            || (t.text != null && t.text.trim().startsWith("@"));
+                    if (isReply) visible.add(t);
+                }
+            } else if (profileTab == 2) {
+                for (Tweet t : allTweets) {
+                    if (hasMedia(t)) visible.add(t);
+                }
+            } else {
+                for (Tweet t : allTweets) if (t != null && t.favorited) visible.add(t);
+            }
+        }
+        tweets.clear();
+        tweets.addAll(visible);
+        tweetAdapter.setItems(new ArrayList<>(tweets));
+        if (!demoMode) autoTranslateVisible();
+    }
+
+    private List<Tweet> buildDemoTab(int tab) {
+        List<Tweet> out = new ArrayList<>();
+        List<Tweet> posts = DemoContent.tweetsBy(demoAll, screenName);
+        if (tab == 0) {
+            out.addAll(posts);
+        } else if (tab == 1) {
+            Set<String> seen = new HashSet<>();
+            for (Tweet t : demoAll) {
+                for (Tweet r : DemoContent.repliesFor(t)) {
+                    if (r != null && r.screenName != null && r.screenName.equalsIgnoreCase(screenName)
+                            && r.id != null && seen.add(r.id)) out.add(r);
+                }
+            }
+            if (out.isEmpty()) {
+                Tweet r = new Tweet();
+                r.id = "demo-reply-" + screenName;
+                r.conversationId = "demo-001";
+                r.inReplyToTweetId = "demo-001";
+                r.inReplyToScreenName = "ChenXi_XFW";
+                r.screenName = screenName;
+                r.name = profile.name == null ? screenName : profile.name;
+                r.avatar = profile.avatar;
+                r.verified = profile.verified;
+                r.text = "回复演示：这是 @" + screenName + " 在演示模式中的本地回复示例，可继续点开查看详情。";
+                r.createdAt = "2026-12-25T17:20:00.000Z";
+                r.likeCount = 5;
+                out.add(r);
+            }
+        } else if (tab == 2) {
+            for (Tweet t : posts) if (hasMedia(t)) out.add(t);
+        } else {
+            int added = 0;
+            for (Tweet t : demoAll) {
+                if (t == null || t.isUser) continue;
+                if (screenName.equalsIgnoreCase(t.screenName)) continue;
+                out.add(t);
+                if (++added >= 3) break;
+            }
+        }
+        // 子列表共享 demoAll 里的对象；互动修改会同步回「帖子/媒体/喜欢」标签页。
+        return out;
+    }
+
+    private static boolean hasMedia(Tweet t) {
+        if (t == null) return false;
+        if (t.media != null && !t.media.isEmpty()) return true;
+        return t.quoted != null && t.quoted.media != null && !t.quoted.media.isEmpty();
     }
 
     private void loadMoreIfNeeded() {
@@ -430,13 +643,13 @@ public class ProfileActivity extends AppCompatActivity
                 pendingAppendTag = "";
             }
         };
-        main.postDelayed(moreTimeoutRunnable, 15000);
+        main.postDelayed(moreTimeoutRunnable, 25000);
         engine.loadMoreUserTweets(profile.id, bottomCursor, tag, (ok, error, method) -> {
             if (!ok) {
                 loadingMore = false;
                 pendingAppendTag = "";
                 if (moreTimeoutRunnable != null) main.removeCallbacks(moreTimeoutRunnable);
-                Toast.makeText(this, "加载更多失败：" + (error == null ? "未知错误" : error), Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "加载更多失败：" + (error == null ? "未知错误" : error));
             }
         });
     }
@@ -452,6 +665,7 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void autoTranslateVisible() {
+        if (demoMode) return;
         // Keep profile lightweight: only auto-translate the first few visible items.
         if (!prefs.autoTranslate() || tweets.isEmpty()) return;
         TranslationService ts = TranslationService.get(this);
@@ -468,8 +682,17 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void translateTweet(final Tweet t, final boolean userInit) {
+        if (demoMode) {
+            if (t != null && t.translation != null && !t.translation.isEmpty()) {
+                t.showTranslation = true;
+                tweetAdapter.notifyDataSetChanged();
+            } else if (userInit) {
+                XfwToast.show(this, "演示模式不联网翻译，示例帖已内置译文");
+            }
+            return;
+        }
         if (t == null || t.text == null || t.text.trim().isEmpty()) {
-            if (userInit) Toast.makeText(this, "没有可翻译的文字", Toast.LENGTH_SHORT).show();
+            if (userInit) XfwToast.show(this, "没有可翻译的文字");
             return;
         }
         if (t.translation != null && !t.translation.isEmpty()) {
@@ -478,7 +701,7 @@ public class ProfileActivity extends AppCompatActivity
             return;
         }
         if (t.translating && !userInit) return;
-        if (userInit) Toast.makeText(this, "正在翻译…", Toast.LENGTH_SHORT).show();
+        if (userInit) XfwToast.show(this, "正在翻译…");
         t.translating = true;
         t.translationError = "";
         tweetAdapter.notifyDataSetChanged();
@@ -491,15 +714,23 @@ public class ProfileActivity extends AppCompatActivity
                 t.translationError = "";
             } else {
                 t.translationError = err == null ? "未知错误" : err;
-                if (userInit) Toast.makeText(this, "翻译失败：" + t.translationError, Toast.LENGTH_SHORT).show();
+                if (userInit) XfwToast.show(this, "翻译失败：" + t.translationError);
             }
             tweetAdapter.notifyDataSetChanged();
         });
     }
 
     private void toggleFollow() {
+        if (demoMode) {
+            if (profile == null) return;
+            profile.following = !profile.following;
+            profile.followingCount = Math.max(0, profile.followingCount + (profile.following ? 1 : -1));
+            headerAdapter.notifyItemChanged(0);
+            XfwToast.show(this, profile.following ? "演示：已关注 @" + profile.screenName : "演示：已取消关注 @" + profile.screenName);
+            return;
+        }
         if (profile == null || profile.id == null || profile.id.isEmpty()) {
-            Toast.makeText(this, "主页信息尚未加载完成", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "主页信息尚未加载完成");
             return;
         }
         if (followBusy) return;
@@ -510,7 +741,7 @@ public class ProfileActivity extends AppCompatActivity
             if (!ok) {
                 followBusy = false;
                 headerAdapter.notifyItemChanged(0);
-                Toast.makeText(this, "关注操作失败：" + (error == null ? "未知错误" : error), Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "关注操作失败：" + (error == null ? "未知错误" : error));
             } else {
                 // Wait briefly for the CreateFriendship / DestroyFriendship response payload to arrive.
                 main.postDelayed(() -> {
@@ -525,8 +756,12 @@ public class ProfileActivity extends AppCompatActivity
     }
 
     private void openDm() {
+        if (demoMode) {
+            XfwToast.show(this, "演示模式不打开私信");
+            return;
+        }
         if (profile == null || profile.id == null || profile.id.isEmpty()) {
-            Toast.makeText(this, "主页信息尚未加载完成", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "主页信息尚未加载完成");
             return;
         }
         String url = "https://x.com/messages/compose?recipient_id=" + Uri.encode(profile.id);
@@ -536,10 +771,10 @@ public class ProfileActivity extends AppCompatActivity
         startActivity(i);
     }
 
-    private void openProfile(String snRaw) {
-        String sn = normalizeScreenName(snRaw);
+    private void openProfile(Tweet t) {
+        String sn = normalizeScreenName(t == null ? "" : t.screenName);
         if (sn.isEmpty()) {
-            Toast.makeText(this, "这条内容未保存作者信息", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "这条内容未保存作者信息");
             return;
         }
         if (sn.equalsIgnoreCase(screenName)) {
@@ -548,6 +783,8 @@ public class ProfileActivity extends AppCompatActivity
         }
         Intent i = new Intent(this, ProfileActivity.class);
         i.putExtra(EXTRA_SCREEN_NAME, sn);
+        if (demoMode) i.putExtra("demo_mode", true);
+        putSeedExtras(i, t);
         startActivity(i);
     }
 
@@ -557,7 +794,7 @@ public class ProfileActivity extends AppCompatActivity
     public void onOpen(Tweet t) {
         if (t == null) return;
         if (t.isUser) {
-            openProfile(t.screenName);
+            openProfile(t);
             return;
         }
         openDetail(t, false);
@@ -567,6 +804,7 @@ public class ProfileActivity extends AppCompatActivity
         Intent i = new Intent(this, TweetDetailActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         i.putExtra("focus_reply", focusReply);
+        if (demoMode) i.putExtra("demo_mode", true);
         startActivity(i);
     }
 
@@ -581,12 +819,17 @@ public class ProfileActivity extends AppCompatActivity
         Intent i = new Intent(this, MediaViewerActivity.class);
         i.putExtra("tweet_json", t.toJson().toString());
         i.putExtra("index", index);
+        if (demoMode) i.putExtra("demo_mode", true);
         startActivity(i);
     }
 
     @Override
     public void onLink(Tweet t, String url) {
         if (url == null || url.isEmpty()) return;
+        if (demoMode) {
+            XfwToast.show(this, "演示模式不打开外部链接");
+            return;
+        }
         Intent i = new Intent(this, WebBrowserActivity.class);
         i.putExtra("url", url);
         startActivity(i);
@@ -599,12 +842,16 @@ public class ProfileActivity extends AppCompatActivity
 
     @Override
     public void onProfile(Tweet t) {
-        if (t != null) openProfile(t.screenName);
+        if (t != null) openProfile(t);
     }
 
     @Override
     public void onShare(Tweet t) {
         if (t == null) return;
+        if (demoMode) {
+            XfwToast.show(this, "演示模式不分享外部链接");
+            return;
+        }
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
         i.putExtra(Intent.EXTRA_TEXT, t.statusUrl());
@@ -619,8 +866,13 @@ public class ProfileActivity extends AppCompatActivity
         menu.getMenu().add(0, 2, 1, R.string.share);
         menu.getMenu().add(0, 3, 2, "复制帖子链接");
         menu.getMenu().add(0, 4, 3, (t.translation != null && !t.translation.isEmpty() && t.showTranslation) ? "隐藏翻译" : "翻译帖子");
+        menu.getMenu().add(0, 5, 4, R.string.manual_add_menu);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 4) {
+            if (item.getItemId() == 5) {
+                if (demoMode) XfwToast.show(this, "演示内容已内置，无需手动缓存");
+                else ManualCacheManager.cacheFromMenu(ProfileActivity.this, t);
+                return true;
+            } else if (item.getItemId() == 4) {
                 if (t.translation != null && !t.translation.isEmpty()) {
                     t.showTranslation = !t.showTranslation;
                     tweetAdapter.notifyDataSetChanged();
@@ -629,6 +881,10 @@ public class ProfileActivity extends AppCompatActivity
                 }
                 return true;
             } else if (item.getItemId() == 1) {
+                if (demoMode) {
+                    XfwToast.show(this, "演示模式不打开外部链接");
+                    return true;
+                }
                 Intent ib = new Intent(ProfileActivity.this, WebBrowserActivity.class);
                 ib.putExtra("url", t.statusUrl());
                 startActivity(ib);
@@ -638,8 +894,13 @@ public class ProfileActivity extends AppCompatActivity
                 return true;
             } else if (item.getItemId() == 3) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (demoMode) {
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.text == null ? "" : t.text));
+                    XfwToast.show(this, "已复制示例帖文案");
+                    return true;
+                }
                 if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("x", t.statusUrl()));
-                Toast.makeText(this, "已复制链接", Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "已复制链接");
                 return true;
             }
             return false;
@@ -656,12 +917,13 @@ public class ProfileActivity extends AppCompatActivity
         t.favorited = want;
         t.likeCount = Math.max(0, t.likeCount + (want ? 1 : -1));
         tweetAdapter.notifyDataSetChanged();
+        if (demoMode) return;
         engine.like(t.id, want, (ok, error, method) -> {
             if (!ok) {
                 t.favorited = before;
                 t.likeCount = oldCount;
                 tweetAdapter.notifyDataSetChanged();
-                Toast.makeText(this, "点赞失败：" + (error == null ? "未知错误" : error), Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "点赞失败：" + (error == null ? "未知错误" : error));
             }
         });
     }
@@ -675,12 +937,13 @@ public class ProfileActivity extends AppCompatActivity
         t.retweeted = want;
         t.retweetCount = Math.max(0, t.retweetCount + (want ? 1 : -1));
         tweetAdapter.notifyDataSetChanged();
+        if (demoMode) return;
         engine.retweet(t.id, want, (ok, error, method) -> {
             if (!ok) {
                 t.retweeted = before;
                 t.retweetCount = oldCount;
                 tweetAdapter.notifyDataSetChanged();
-                Toast.makeText(this, "转发失败：" + (error == null ? "未知错误" : error), Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "转发失败：" + (error == null ? "未知错误" : error));
             }
         });
     }
@@ -694,12 +957,13 @@ public class ProfileActivity extends AppCompatActivity
         t.bookmarked = want;
         t.bookmarkCount = Math.max(0, t.bookmarkCount + (want ? 1 : -1));
         tweetAdapter.notifyDataSetChanged();
+        if (demoMode) return;
         engine.bookmark(t.id, want, (ok, error, method) -> {
             if (!ok) {
                 t.bookmarked = before;
                 t.bookmarkCount = oldCount;
                 tweetAdapter.notifyDataSetChanged();
-                Toast.makeText(this, "收藏失败：" + (error == null ? "未知错误" : error), Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, "收藏失败：" + (error == null ? "未知错误" : error));
             }
         });
     }
@@ -735,7 +999,8 @@ public class ProfileActivity extends AppCompatActivity
 
     private class HeaderVH extends RecyclerView.ViewHolder {
         final ImageView banner, avatar, verified;
-        final TextView name, handle, bio, meta, following, followers, website, header, followBtn, dmBtn;
+        final TextView name, handle, bio, meta, following, followers, website, followBtn, dmBtn;
+        final TextView tabPosts, tabReplies, tabMedia, tabLikes;
 
         HeaderVH(@NonNull View itemView) {
             super(itemView);
@@ -749,15 +1014,26 @@ public class ProfileActivity extends AppCompatActivity
             following = itemView.findViewById(R.id.tvProfileFollowing);
             followers = itemView.findViewById(R.id.tvProfileFollowers);
             website = itemView.findViewById(R.id.tvProfileWebsite);
-            header = itemView.findViewById(R.id.tvProfileTweetsHeader);
             followBtn = itemView.findViewById(R.id.btnProfileFollow);
             dmBtn = itemView.findViewById(R.id.btnProfileDm);
+            tabPosts = itemView.findViewById(R.id.tabProfilePosts);
+            tabReplies = itemView.findViewById(R.id.tabProfileReplies);
+            tabMedia = itemView.findViewById(R.id.tabProfileMedia);
+            tabLikes = itemView.findViewById(R.id.tabProfileLikes);
 
             followBtn.setOnClickListener(v -> toggleFollow());
             dmBtn.setOnClickListener(v -> openDm());
+            tabPosts.setOnClickListener(v -> selectProfileTab(0));
+            tabReplies.setOnClickListener(v -> selectProfileTab(1));
+            tabMedia.setOnClickListener(v -> selectProfileTab(2));
+            tabLikes.setOnClickListener(v -> selectProfileTab(3));
             website.setOnClickListener(v -> {
                 String u = website.getText() == null ? "" : website.getText().toString().trim();
                 if (u.isEmpty()) return;
+                if (demoMode) {
+                    XfwToast.show(ProfileActivity.this, "演示模式不打开外部链接");
+                    return;
+                }
                 if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
                 Intent i = new Intent(ProfileActivity.this, WebBrowserActivity.class);
                 i.putExtra("url", u);
@@ -765,19 +1041,34 @@ public class ProfileActivity extends AppCompatActivity
             });
         }
 
+        private void styleProfileTab(TextView tv, boolean selected) {
+            if (tv == null) return;
+            tv.setBackgroundResource(selected ? R.drawable.bg_pill_blue : R.drawable.bg_pill_input);
+            tv.setTextColor(selected ? 0xFFFFFFFF : 0xFF8B98A5);
+            tv.setTypeface(null, selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        }
+
         void bind() {
             if (profile == null) return;
-            ImageLoader.get(itemView.getContext()).load(profile.banner, banner, false);
             if (profile.banner == null || profile.banner.isEmpty()) {
-                banner.setImageDrawable(null);
-                banner.setBackgroundColor(0xFF1E2024);
+                // Banner 还没拉到：用头像做一层低透明度氛围底，避免整块死黑占位。
+                banner.setAlpha(0.55f);
+                banner.setBackgroundColor(ThemeManager.surfaceHigh(itemView.getContext()));
+                if (profile.avatar != null && !profile.avatar.isEmpty()) {
+                    ImageLoader.get(itemView.getContext()).load(profile.avatar, banner, false);
+                } else {
+                    banner.setImageDrawable(null);
+                }
+            } else {
+                banner.setAlpha(1f);
+                ImageLoader.get(itemView.getContext()).load(profile.banner, banner, false);
             }
             ImageLoader.get(itemView.getContext()).load(profile.avatar, avatar, true);
 
             String displayName = !profile.name.isEmpty() ? profile.name : (!profile.screenName.isEmpty() ? profile.screenName : "X 用户");
             name.setText(displayName);
             verified.setVisibility(profile.verified ? View.VISIBLE : View.GONE);
-            verified.setColorFilter(0xFF1D9BF0);
+            verified.setColorFilter(ThemeManager.accent(itemView.getContext()));
             handle.setText("@" + (profile.screenName == null ? "" : profile.screenName));
 
             String desc = profile.bio != null ? profile.bio : profile.text;
@@ -802,8 +1093,19 @@ public class ProfileActivity extends AppCompatActivity
                 metaRow.setVisibility(View.GONE);
             }
 
-            following.setText(XFormat.count(profile.followingCount) + " 正在关注");
-            followers.setText(XFormat.count(profile.followersCount) + " 关注者");
+            styleProfileTab(tabPosts, profileTab == 0);
+            styleProfileTab(tabReplies, profileTab == 1);
+            styleProfileTab(tabMedia, profileTab == 2);
+            styleProfileTab(tabLikes, profileTab == 3);
+
+            boolean hasIdentity = profile.id != null && !profile.id.isEmpty();
+            if (hasIdentity) {
+                following.setText(XFormat.count(profile.followingCount) + " 正在关注");
+                followers.setText(XFormat.count(profile.followersCount) + " 关注者");
+            } else {
+                following.setText("正在加载资料…");
+                followers.setText("");
+            }
 
             if (profile.website != null && !profile.website.trim().isEmpty()) {
                 website.setVisibility(View.VISIBLE);
@@ -815,13 +1117,14 @@ public class ProfileActivity extends AppCompatActivity
             boolean isSelf = !prefs.selfScreenName().isEmpty()
                     && profile.screenName != null
                     && prefs.selfScreenName().equalsIgnoreCase(profile.screenName);
-            if (isSelf) {
+            if ((isSelf && !demoMode) || !hasIdentity) {
+                // 预填阶段还没有 user id：先不露出关注/私信按钮，避免看起来像可点但实际不可用。
                 followBtn.setVisibility(View.GONE);
                 dmBtn.setVisibility(View.GONE);
             } else {
                 followBtn.setVisibility(View.VISIBLE);
                 dmBtn.setVisibility(View.VISIBLE);
-                followBtn.setEnabled(!followBusy && profile.id != null && !profile.id.isEmpty());
+                followBtn.setEnabled(!followBusy);
                 if (followBusy) {
                     followBtn.setBackgroundResource(R.drawable.bg_pill_input);
                     followBtn.setTextColor(0xFFE7E9EA);

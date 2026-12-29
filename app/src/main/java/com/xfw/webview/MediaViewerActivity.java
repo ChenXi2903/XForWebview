@@ -1,5 +1,8 @@
 package com.xfw.webview;
 
+
+import com.xfw.webview.util.XfwToast;
+import com.xfw.webview.util.ThemeManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -31,12 +34,15 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 
+import com.xfw.webview.data.OfflineActionQueue;
 import com.xfw.webview.data.Prefs;
 import com.xfw.webview.data.Tweet;
+import com.xfw.webview.net.OfflineNetworkMonitor;
 import com.xfw.webview.ui.ImageLoader;
 import com.xfw.webview.ui.ZoomImageView;
 import com.xfw.webview.util.LogBus;
 import com.xfw.webview.util.OfflineVideoStore;
+import com.xfw.webview.util.VideoQuality;
 
 import org.json.JSONObject;
 
@@ -87,6 +93,10 @@ public class MediaViewerActivity extends AppCompatActivity {
     private boolean gifPlaying = false;
     private List<Tweet.Media.Variant> variants = new ArrayList<>();
     private int variantIndex = 0;
+    private boolean autoQuality = true;
+    private boolean localFallbackTried = false;
+    private boolean offlineMode = false;
+    private boolean netMonitorAcquired = false;
     private int speedIndex = DEFAULT_SPEED_INDEX;
     private float currentSpeed = 1.0f;
     private int pendingSeek = 0;
@@ -261,13 +271,22 @@ public class MediaViewerActivity extends AppCompatActivity {
             updatePlayIcon();
             final boolean wasGif = gifPlaying;
             final Tweet.Media failed = currentMedia;
+            boolean localFailed = false;
+            try {
+                Tweet.Media.Variant cur = (variants != null && variantIndex >= 0 && variantIndex < variants.size())
+                        ? variants.get(variantIndex) : null;
+                localFailed = cur != null && cur.url != null && cur.url.startsWith("file://");
+            } catch (Throwable ignored) {}
+            if (localFailed && !localFallbackTried && tryOnlineFallbackFromLocal()) {
+                return;
+            }
             main.post(() -> {
                 if (isFinishing()) return;
                 if (wasGif && failed != null && failed == currentMedia) {
-                    Toast.makeText(MediaViewerActivity.this, "GIF 播放失败，已显示封面", Toast.LENGTH_SHORT).show();
+                    XfwToast.show(MediaViewerActivity.this, "GIF 播放失败，已显示封面");
                     showImage(failed);
                 } else {
-                    Toast.makeText(MediaViewerActivity.this, "视频播放失败（" + codeName + "）", Toast.LENGTH_SHORT).show();
+                    XfwToast.show(MediaViewerActivity.this, "视频播放失败（" + codeName + "）");
                 }
             });
         }
@@ -275,7 +294,9 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeManager.apply(this);
         super.onCreate(savedInstanceState);
+        offlineMode = getIntent().getBooleanExtra("offline_mode", false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_media_viewer);
 
@@ -306,7 +327,7 @@ public class MediaViewerActivity extends AppCompatActivity {
             if (raw != null) tweet = Tweet.fromJson(new JSONObject(raw));
         } catch (Throwable ignored) {}
         if (tweet == null || tweet.media == null || tweet.media.isEmpty()) {
-            Toast.makeText(this, "没有可查看的媒体", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "没有可查看的媒体");
             finish();
             return;
         }
@@ -472,22 +493,36 @@ public class MediaViewerActivity extends AppCompatActivity {
         Tweet.Media.Variant local = null;
         if (m.variants != null) {
             for (Tweet.Media.Variant v : m.variants) {
-                if (v != null && v.url != null && !v.url.isEmpty()) out.add(v);
+                if (v != null && v.url != null && !v.url.isEmpty()) {
+                    VideoQuality.fillDims(v);
+                    out.add(v);
+                }
             }
         }
         if (out.isEmpty() && m.videoUrl != null && !m.videoUrl.isEmpty()) {
             Tweet.Media.Variant v = new Tweet.Media.Variant();
             v.url = m.videoUrl;
             v.label = isGifMedia(m) ? "GIF" : "默认";
+            VideoQuality.fillDims(v);
             out.add(v);
         }
         // Prefer an offline-cached full video file over remote variants so playback works without network.
-        for (Tweet.Media.Variant v : out) {
-            if (OfflineVideoStore.hasCached(this, v.url)) {
+        // Check the auto-selected quality first, then fall back to any other cached variant.
+        int autoPref = VideoQuality.chooseIndex(this, out);
+        java.util.List<Integer> cacheOrder = new ArrayList<>();
+        if (autoPref >= 0 && autoPref < out.size()) cacheOrder.add(autoPref);
+        for (int i = 0; i < out.size(); i++) {
+            if (i != autoPref) cacheOrder.add(i);
+        }
+        for (int ci : cacheOrder) {
+            Tweet.Media.Variant v = out.get(ci);
+            if (v != null && OfflineVideoStore.hasCached(this, v.url)) {
                 local = new Tweet.Media.Variant();
                 local.url = Uri.fromFile(OfflineVideoStore.fileForUrl(this, v.url)).toString();
                 local.label = (v.label == null || v.label.isEmpty() ? "默认" : v.label) + "（离线）";
                 local.bitrate = v.bitrate;
+                local.width = v.width;
+                local.height = v.height;
                 break;
             }
         }
@@ -496,6 +531,11 @@ public class MediaViewerActivity extends AppCompatActivity {
             local = new Tweet.Media.Variant();
             local.url = Uri.fromFile(OfflineVideoStore.fileForUrl(this, m.videoUrl)).toString();
             local.label = (isGifMedia(m) ? "GIF" : "默认") + "（离线）";
+            Tweet.Media.Variant remote = new Tweet.Media.Variant();
+            remote.url = m.videoUrl;
+            VideoQuality.fillDims(remote);
+            local.width = remote.width;
+            local.height = remote.height;
         }
         if (local != null) {
             final String localUrl = local.url;
@@ -503,6 +543,22 @@ public class MediaViewerActivity extends AppCompatActivity {
             out.add(0, local);
         }
         return out;
+    }
+
+    /** Auto mode prefers an offline-cached local file; otherwise picks the variant matching this device. */
+    private int computeAutoIndex() {
+        if (variants == null || variants.isEmpty()) return 0;
+        String firstUrl = variants.get(0).url;
+        if (firstUrl != null && firstUrl.startsWith("file://")) return 0;
+        int idx = VideoQuality.chooseIndex(this, variants);
+        return idx >= 0 && idx < variants.size() ? idx : 0;
+    }
+
+    private void updateQualityButton() {
+        if (btnQuality == null || variants == null || variants.isEmpty()) return;
+        if (variantIndex < 0 || variantIndex >= variants.size()) variantIndex = 0;
+        String label = VideoQuality.labelFor(variants.get(variantIndex));
+        btnQuality.setText((autoQuality ? "自动 · " : "") + label);
     }
 
     private void showAt(int index) {
@@ -514,9 +570,7 @@ public class MediaViewerActivity extends AppCompatActivity {
         tvCounter.setText(n > 1 ? (current + 1) + " / " + n : "");
         if ("video".equalsIgnoreCase(m.type) || isGifMedia(m)) {
             if (resolveVariants(m).isEmpty()) {
-                Toast.makeText(this,
-                        isGifMedia(m) ? "GIF 地址缺失，已显示封面" : "该媒体没有可播放的视频地址",
-                        Toast.LENGTH_SHORT).show();
+                XfwToast.show(this, isGifMedia(m) ? "GIF 地址缺失，已显示封面" : "该媒体没有可播放的视频地址");
                 showImage(m);
             } else {
                 showVideo(m);
@@ -548,8 +602,20 @@ public class MediaViewerActivity extends AppCompatActivity {
         mediaLoading.setVisibility(View.VISIBLE);
         zoomImage.resetZoom();
         String src = m.url != null && !m.url.isEmpty() ? m.url : m.thumb;
-        String displayUrl = origUrl(src);
-        ImageLoader.get(this).load(displayUrl, zoomImage, false, () -> {
+        ImageLoader loader = ImageLoader.get(this);
+        // Offline cache archives the exact media URL key (usually m.url/m.thumb without ?name=).
+        // Rewriting it to ?name=orig changes the disk-cache hash, which made offline images spin
+        // forever. Pick any candidate that is already cached locally, otherwise use origUrl.
+        String displayUrl = null;
+        String[] candidates = new String[]{m.url, m.thumb, src, origUrl(src)};
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.isEmpty() && loader.hasCachedOrOffline(candidate)) {
+                displayUrl = candidate;
+                break;
+            }
+        }
+        if (displayUrl == null) displayUrl = origUrl(src);
+        loader.load(displayUrl, zoomImage, false, () -> {
             if (seq == loadSeq) mediaLoading.setVisibility(View.GONE);
         });
     }
@@ -581,12 +647,15 @@ public class MediaViewerActivity extends AppCompatActivity {
         tvSpeedBadge.setVisibility(View.GONE);
 
         variants = resolveVariants(m);
+        localFallbackTried = false;
         if (variants.isEmpty()) {
             mediaLoading.setVisibility(View.GONE);
-            Toast.makeText(this, "该媒体没有可播放的视频地址", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "该媒体没有可播放的视频地址");
             return;
         }
-        variantIndex = 0;
+        autoQuality = true;
+        variantIndex = computeAutoIndex();
+        Tweet.Media.Variant selected = variants.get(variantIndex);
         speedIndex = DEFAULT_SPEED_INDEX;
         currentSpeed = SPEEDS[speedIndex];
         btnSpeed.setText(SPEED_LABELS[speedIndex]);
@@ -597,7 +666,7 @@ public class MediaViewerActivity extends AppCompatActivity {
         tvDur.setVisibility(vis);
         btnSpeed.setVisibility(vis);
         btnQuality.setVisibility((!gif && variants.size() > 1) ? View.VISIBLE : View.GONE);
-        btnQuality.setText(variants.get(0).label);
+        updateQualityButton();
         pendingSeek = 0;
         pendingPlay = true;
         prepared = false;
@@ -606,6 +675,8 @@ public class MediaViewerActivity extends AppCompatActivity {
         seekBar.setMax(0);
         seekBar.setProgress(0);
         updatePlayIcon();
+        LogBus.add("video auto quality: " + VideoQuality.deviceDescription(this)
+                + " picked=" + VideoQuality.labelFor(selected) + " idx=" + variantIndex + "/" + variants.size());
 
         ensureExo();
         try {
@@ -613,36 +684,127 @@ public class MediaViewerActivity extends AppCompatActivity {
             exo.clearMediaItems();
             exo.setRepeatMode(gif ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
             exo.setPlaybackSpeed(currentSpeed);
-            exo.setMediaItem(MediaItem.fromUri(Uri.parse(variants.get(0).url)));
+            exo.setMediaItem(MediaItem.fromUri(Uri.parse(selected.url)));
             exo.prepare();
             exo.setPlayWhenReady(true);
-            LogBus.add("video load: " + m.type + " url=" + shortenUrl(variants.get(0).url)
+            LogBus.add("video load: " + m.type + " url=" + shortenUrl(selected.url)
                     + " bufferWindow=" + BUFFER_MIN_MS + "-" + BUFFER_MAX_MS + "ms");
         } catch (Throwable t) {
             mediaLoading.setVisibility(View.GONE);
             LogBus.add("video set uri error: " + t);
-            Toast.makeText(this, "视频地址无效", Toast.LENGTH_SHORT).show();
+            XfwToast.show(this, "视频地址无效");
         }
         main.removeCallbacks(tick);
         main.post(tick);
     }
 
+    /**
+     * If a locally archived video fails to decode/play, transparently switch to the best online
+     * variant (if any network is available). Returns true when a fallback attempt was started.
+     */
+    private boolean tryOnlineFallbackFromLocal() {
+        if (variants == null || variants.isEmpty()) return false;
+        boolean online = offlineMode ? OfflineNetworkMonitor.hasConnectivity(this)
+                : OfflineActionQueue.isOnline(this);
+        if (!online) {
+            LogBus.add("offline video fallback skipped: no network");
+            return false;
+        }
+        List<Tweet.Media.Variant> remote = new ArrayList<>();
+        List<Integer> remoteIdx = new ArrayList<>();
+        for (int i = 0; i < variants.size(); i++) {
+            Tweet.Media.Variant v = variants.get(i);
+            if (v != null && v.url != null && !v.url.isEmpty() && !v.url.startsWith("file://")) {
+                remote.add(v);
+                remoteIdx.add(i);
+            }
+        }
+        if (remote.isEmpty()) {
+            LogBus.add("offline video fallback skipped: no remote variant");
+            return false;
+        }
+        int pick = VideoQuality.chooseIndex(this, remote);
+        if (pick < 0 || pick >= remoteIdx.size()) pick = 0;
+        int remoteIndex = remoteIdx.get(pick);
+        int pos = 0;
+        try { if (exo != null) pos = (int) Math.max(0, exo.getCurrentPosition()); } catch (Throwable ignored) {}
+        localFallbackTried = true;
+        variantIndex = remoteIndex;
+        Tweet.Media.Variant v = variants.get(variantIndex);
+        updateQualityButton();
+        pendingSeek = pos;
+        pendingPlay = true;
+        prepared = false;
+        buffering = false;
+        seekLoading = false;
+        main.removeCallbacks(seekReadyCheck);
+        cancelBufferingCallbacks();
+        bufferingSpinner.setVisibility(View.GONE);
+        mediaLoading.setVisibility(View.VISIBLE);
+        tvSpeedBadge.setVisibility(View.GONE);
+        LogBus.add("offline video failed, fallback online: " + VideoQuality.labelFor(v)
+                + " pos=" + pos + " idx=" + variantIndex + "/" + variants.size());
+        XfwToast.show(this, "离线视频不可用，已切换在线播放");
+        try {
+            ensureExo();
+            if (exo != null) {
+                exo.stop();
+                exo.clearMediaItems();
+                exo.setRepeatMode(gifPlaying ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+                exo.setPlaybackSpeed(currentSpeed);
+                exo.setMediaItem(MediaItem.fromUri(Uri.parse(v.url)));
+                exo.prepare();
+                exo.setPlayWhenReady(true);
+            }
+        } catch (Throwable t) {
+            LogBus.add("offline video fallback prepare error: " + t);
+            return false;
+        }
+        return true;
+    }
+
     private void showQualityDialog() {
         if (variants.size() <= 1) return;
-        String[] labels = new String[variants.size()];
+        final int autoIdx = computeAutoIndex();
+        String[] labels = new String[variants.size() + 1];
+        labels[0] = "自动（" + VideoQuality.labelFor(variants.get(autoIdx))
+                + " · " + VideoQuality.deviceBand(this).name + "）";
         for (int i = 0; i < variants.size(); i++) {
-            String lb = variants.get(i).label == null || variants.get(i).label.isEmpty() ? ("线路 " + (i + 1)) : variants.get(i).label;
-            if (variants.get(i).bitrate > 0) lb += "（" + Math.round(variants.get(i).bitrate / 1000) + " kbps）";
-            labels[i] = lb;
+            Tweet.Media.Variant v = variants.get(i);
+            String lb = VideoQuality.labelFor(v);
+            if (v.bitrate > 0 && !lb.contains("k")) {
+                lb += "（" + Math.round(v.bitrate / 1000) + " kbps）";
+            }
+            labels[i + 1] = lb;
         }
+        int checked = autoQuality ? 0 : variantIndex + 1;
         new AlertDialog.Builder(this, R.style.XfwDialog)
                 .setTitle("选择画质")
-                .setSingleChoiceItems(labels, variantIndex, (d, which) -> {
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
                     d.dismiss();
-                    switchVariant(which);
+                    if (which == 0) {
+                        applyVariant(autoIdx, true);
+                    } else {
+                        applyVariant(which - 1, false);
+                    }
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void applyVariant(int which, boolean auto) {
+        if (which < 0 || which >= variants.size()) return;
+        boolean modeChanged = autoQuality != auto;
+        autoQuality = auto;
+        if (which == variantIndex) {
+            updateQualityButton();
+            if (modeChanged) {
+                LogBus.add("video quality mode: " + (auto ? "auto" : "manual")
+                        + " " + VideoQuality.labelFor(variants.get(which)));
+            }
+            return;
+        }
+        switchVariant(which);
     }
 
     private void switchVariant(int which) {
@@ -657,7 +819,8 @@ public class MediaViewerActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
         variantIndex = which;
         Tweet.Media.Variant v = variants.get(which);
-        btnQuality.setText(v.label == null || v.label.isEmpty() ? "画质" : v.label);
+        if (v != null && v.url != null && v.url.startsWith("file://")) localFallbackTried = false;
+        updateQualityButton();
         pendingSeek = pos;
         pendingPlay = wasPlaying;
         prepared = false;
@@ -668,7 +831,8 @@ public class MediaViewerActivity extends AppCompatActivity {
         bufferingSpinner.setVisibility(View.GONE);
         tvSpeedBadge.setVisibility(View.GONE);
         mediaLoading.setVisibility(View.VISIBLE);
-        LogBus.add("video switch quality: " + v.label);
+        LogBus.add("video switch quality: " + (autoQuality ? "auto " : "manual ")
+                + VideoQuality.labelFor(v));
         ensureExo();
         try {
             exo.stop();
@@ -856,6 +1020,7 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     private static String origUrl(String u) {
         if (u == null || u.isEmpty()) return u;
+        if (u.startsWith("file:") || u.startsWith("content:") || u.startsWith("data:")) return u;
         if (u.contains("name=")) return u.replaceAll("name=[a-zA-Z0-9_]+", "name=orig");
         return u + (u.contains("?") ? "&name=orig" : "?name=orig");
     }
@@ -899,6 +1064,10 @@ public class MediaViewerActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (offlineMode && !netMonitorAcquired) {
+            netMonitorAcquired = true;
+            OfflineNetworkMonitor.acquire(this);
+        }
         hideSystemBars();
         main.removeCallbacks(tick);
         main.post(tick);
@@ -913,6 +1082,10 @@ public class MediaViewerActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (offlineMode && netMonitorAcquired) {
+            netMonitorAcquired = false;
+            OfflineNetworkMonitor.release();
+        }
         main.removeCallbacks(tick);
         main.removeCallbacks(seekReadyCheck);
         if (seekLoading) {
@@ -939,6 +1112,10 @@ public class MediaViewerActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (offlineMode && netMonitorAcquired) {
+            netMonitorAcquired = false;
+            OfflineNetworkMonitor.release();
+        }
         main.removeCallbacks(tick);
         main.removeCallbacks(seekReadyCheck);
         cancelBufferingCallbacks();

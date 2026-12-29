@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <attr name="xfwAccent" format="color" />
+    <attr name="xfwAccentSoft" format="color" />
+    <attr name="xfwBg" format="color" />
+    <attr name="xfwSurface" format="color" />
+    <attr name="xfwSurfaceHigh" format="color" />
+    <attr name="xfwBorder" format="color" />
+</resources>
